@@ -1,0 +1,88 @@
+package com.althaffoodcourt.waiter.network
+
+import com.althaffoodcourt.waiter.data.SocketConnState
+import io.socket.client.IO
+import io.socket.client.Socket
+import org.json.JSONObject
+import java.net.URI
+
+class WaiterSocketManager(
+    private val onStateChanged: (SocketConnState, String?) -> Unit,
+    private val onRealtimeSignal: (eventName: String, payload: JSONObject?) -> Unit,
+) {
+    private var socket: Socket? = null
+    private var activeUrl: String = ""
+    private var activeToken: String = ""
+
+    fun connect(baseUrl: String, token: String) {
+        if (baseUrl == activeUrl && token == activeToken && socket?.connected() == true) {
+            return
+        }
+        disconnect()
+        activeUrl = baseUrl
+        activeToken = token
+
+        try {
+            onStateChanged(SocketConnState.CONNECTING, null)
+            val opts = IO.Options().apply {
+                forceNew = true
+                reconnection = true
+                reconnectionAttempts = Int.MAX_VALUE
+                reconnectionDelay = 1500
+                reconnectionDelayMax = 8000
+                timeout = 10000
+                transports = arrayOf("websocket", "polling")
+                auth = mapOf("token" to token)
+                extraHeaders = mapOf("Authorization" to listOf("Bearer $token"))
+            }
+
+            val s = IO.socket(URI.create(baseUrl), opts)
+            s.on(Socket.EVENT_CONNECT) {
+                onStateChanged(SocketConnState.CONNECTED, null)
+            }
+            s.on(Socket.EVENT_DISCONNECT) { args ->
+                onStateChanged(SocketConnState.DISCONNECTED, args.firstOrNull()?.toString())
+            }
+            s.on(Socket.EVENT_CONNECT_ERROR) { args ->
+                onStateChanged(SocketConnState.ERROR, args.firstOrNull()?.toString() ?: "Socket error")
+            }
+
+            val watchedEvents = listOf(
+                "waiter:order:submitted",
+                "waiter:order:confirmed",
+                "waiter:order:rejected",
+                "waiter:order:updated",
+                "waiter:item:ready",
+                "waiter:order:served",
+                "waiter:order:cancelled",
+                "table:monitoring:updated",
+                "table:updated",
+                "notification:created",
+                "notification:updated",
+            )
+            watchedEvents.forEach { evt ->
+                s.on(evt) { args ->
+                    val payload = args.firstOrNull() as? JSONObject
+                    onRealtimeSignal(evt, payload)
+                }
+            }
+            s.connect()
+            socket = s
+        } catch (e: Exception) {
+            onStateChanged(SocketConnState.ERROR, e.localizedMessage ?: "Socket error")
+        }
+    }
+
+    fun disconnect() {
+        try {
+            socket?.off()
+            socket?.disconnect()
+            socket?.close()
+        } catch (_: Exception) {
+        }
+        socket = null
+        activeUrl = ""
+        activeToken = ""
+        onStateChanged(SocketConnState.DISCONNECTED, null)
+    }
+}

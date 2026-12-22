@@ -1,0 +1,273 @@
+package com.althaffoodcourt.chef.network
+
+import com.althaffoodcourt.chef.data.ChefUser
+import com.althaffoodcourt.chef.data.KitchenItem
+import com.althaffoodcourt.chef.data.KitchenOrder
+import com.althaffoodcourt.chef.data.ServerHealthInfo
+import com.althaffoodcourt.chef.data.ServerTimeUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+data class KitchenOrderUiBundle(
+    val order: KitchenOrder,
+    val items: List<KitchenItem>,
+)
+
+data class KitchenQueueResult(
+    val orders: List<KitchenOrderUiBundle>,
+    val serverNowMs: Long?,
+)
+
+data class LoginResult(
+    val token: String,
+    val user: ChefUser,
+)
+
+class ApiException(val code: Int, message: String) : Exception(message)
+
+class ChefApiClient {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun checkHealth(baseUrl: String): ServerHealthInfo = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
+        val req = Request.Builder()
+            .url("$baseUrl/api/health")
+            .get()
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                val latency = System.currentTimeMillis() - startedAt
+                val body = resp.body?.string().orEmpty()
+                val root = JSONObject(body.ifBlank { "{}" })
+                val data = root.optJSONObject("data")
+                val dbConnected = data?.optBoolean("dbConnected", false) ?: false
+                val status = data?.optString("status", if (resp.isSuccessful) "healthy" else "error") ?: "unknown"
+                val serverNow = data?.optString("serverNow", "")?.takeIf { it.isNotBlank() }
+                    ?: data?.optString("timestamp", "")
+                val msg = root.optString("message", "").ifBlank {
+                    if (resp.isSuccessful) "Server reachable" else "HTTP ${resp.code}"
+                }
+                ServerHealthInfo(
+                    ok = resp.isSuccessful && dbConnected,
+                    dbConnected = dbConnected,
+                    status = status,
+                    message = msg,
+                    serverNowMs = ServerTimeUtils.parseIsoMs(serverNow),
+                    latencyMs = latency,
+                )
+            }
+        } catch (e: IOException) {
+            ServerHealthInfo(
+                ok = false,
+                dbConnected = false,
+                status = "unreachable",
+                message = "Cannot reach $baseUrl (${e.localizedMessage ?: "network error"})",
+                serverNowMs = null,
+                latencyMs = System.currentTimeMillis() - startedAt,
+            )
+        }
+    }
+
+    suspend fun login(baseUrl: String, chefId: String, password: String): LoginResult =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().apply {
+                put("adminId", chefId.trim())
+                put("password", password)
+                put("expectedRole", "CHEF")
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/api/auth/login")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+
+            val root = executeJson(req, baseUrl)
+            val data = root.optJSONObject("data")
+                ?: throw ApiException(500, "Unexpected login response from server.")
+            val token = data.optString("token", "")
+            val userObj = data.optJSONObject("user")
+            if (token.isBlank() || userObj == null) {
+                throw ApiException(500, "Missing authentication token.")
+            }
+            val role = userObj.optString("role", "")
+            if (role != "CHEF" && role != "ADMIN") {
+                throw ApiException(403, "Account is not authorized for the Chef Kitchen Portal.")
+            }
+            LoginResult(
+                token = token,
+                user = parseChefUser(userObj),
+            )
+        }
+
+    suspend fun fetchMe(baseUrl: String, token: String): ChefUser = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/api/auth/me")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        val root = executeJson(req, baseUrl)
+        val userObj = root.optJSONObject("data")?.optJSONObject("user")
+            ?: throw ApiException(401, "Invalid session response.")
+        val role = userObj.optString("role", "")
+        if (role != "CHEF" && role != "ADMIN") {
+            throw ApiException(403, "Role $role is not authorized in Chef App.")
+        }
+        parseChefUser(userObj)
+    }
+
+    suspend fun fetchKitchenOrders(baseUrl: String, token: String): KitchenQueueResult =
+        withContext(Dispatchers.IO) {
+            val req = Request.Builder()
+                .url("$baseUrl/api/orders/kitchen")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            val root = executeJson(req, baseUrl)
+            val dataArr = root.optJSONArray("data") ?: JSONArray()
+            val list = ArrayList<KitchenOrderUiBundle>(dataArr.length())
+            var latestServerNow: Long? = null
+
+            for (i in 0 until dataArr.length()) {
+                val obj = dataArr.optJSONObject(i) ?: continue
+                val bundle = parseKitchenOrder(obj)
+                list.add(bundle)
+                val nowIso = obj.optString("serverNow", "")
+                ServerTimeUtils.parseIsoMs(nowIso)?.let { latestServerNow = it }
+            }
+            KitchenQueueResult(orders = list, serverNowMs = latestServerNow)
+        }
+
+    suspend fun ackKitchenReceived(baseUrl: String, token: String, orderIds: List<String>) =
+        withContext(Dispatchers.IO) {
+            if (orderIds.isEmpty()) return@withContext
+            val payload = JSONObject().apply {
+                put("orderIds", JSONArray(orderIds))
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/api/orders/kitchen/received")
+                .header("Authorization", "Bearer $token")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            executeJson(req, baseUrl)
+        }
+
+    suspend fun markItemReady(
+        baseUrl: String,
+        token: String,
+        orderId: String,
+        itemId: String,
+    ): Pair<KitchenOrderUiBundle, Long?> = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("status", "READY")
+        }
+        val req = Request.Builder()
+            .url("$baseUrl/api/orders/$orderId/items/$itemId/kitchen-status")
+            .header("Authorization", "Bearer $token")
+            .patch(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        val root = executeJson(req, baseUrl)
+        val data = root.optJSONObject("data")
+            ?: throw ApiException(500, "Missing order update in response.")
+        val orderObj = data.optJSONObject("order")
+            ?: throw ApiException(500, "Missing updated kitchen order.")
+        val serverNowMs = ServerTimeUtils.parseIsoMs(data.optString("serverNow", ""))
+        parseKitchenOrder(orderObj) to serverNowMs
+    }
+
+    private fun executeJson(req: Request, baseUrl: String): JSONObject {
+        try {
+            client.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                val json = try {
+                    JSONObject(rawBody.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                if (!resp.isSuccessful || !json.optBoolean("success", true)) {
+                    val serverMsg = json.optString("message", "").ifBlank {
+                        json.optString("error", "").ifBlank { "Request failed (HTTP ${resp.code})." }
+                    }
+                    throw ApiException(resp.code, serverMsg)
+                }
+                return json
+            }
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw ApiException(
+                0,
+                "Cannot reach server at $baseUrl. Check Wi-Fi and LAN Server URL (${e.localizedMessage ?: "network error"})."
+            )
+        }
+    }
+
+    private fun parseChefUser(obj: JSONObject): ChefUser {
+        val id = obj.optString("id", "").ifBlank { obj.optString("_id", "") }
+        return ChefUser(
+            id = id,
+            adminId = obj.optString("adminId", ""),
+            name = obj.optString("name", obj.optString("adminId", "Chef")),
+            role = obj.optString("role", "CHEF"),
+        )
+    }
+
+    companion object {
+        fun parseKitchenOrder(obj: JSONObject): KitchenOrderUiBundle {
+            val order = KitchenOrder(
+                id = obj.optString("_id", ""),
+                orderCode = obj.optString("orderCode", "#---"),
+                orderType = obj.optString("orderType", "DINING"),
+                orderStatus = obj.optString("orderStatus", "ACCEPTED"),
+                assignedWaiterId = obj.optString("assignedWaiterId", ""),
+                assignedWaiterName = obj.optString("assignedWaiterName", ""),
+                submittedByRole = obj.optString("submittedByRole", "WAITER"),
+                submittedAt = optNullableString(obj, "submittedAt"),
+                adminReceivedAt = optNullableString(obj, "adminReceivedAt"),
+                acceptedAt = optNullableString(obj, "acceptedAt"),
+                kitchenSentAt = optNullableString(obj, "kitchenSentAt"),
+                chefReceivedAt = optNullableString(obj, "chefReceivedAt"),
+                preparingAt = optNullableString(obj, "preparingAt"),
+                readyAt = optNullableString(obj, "readyAt"),
+                createdAt = optNullableString(obj, "createdAt"),
+            )
+
+            val rawItems = obj.optJSONArray("items") ?: JSONArray()
+            val items = ArrayList<KitchenItem>(rawItems.length())
+            for (idx in 0 until rawItems.length()) {
+                val it = rawItems.optJSONObject(idx) ?: continue
+                items.add(
+                    KitchenItem(
+                        itemId = it.optString("itemId", "idx-$idx"),
+                        itemIndex = it.optInt("itemIndex", idx),
+                        productName = it.optString("productName", "Menu Item"),
+                        quantity = it.optInt("quantity", 1).coerceAtLeast(1),
+                        itemStatus = it.optString("itemStatus", "PENDING"),
+                        servedQuantity = it.optInt("servedQuantity", 0),
+                        preparingAt = optNullableString(it, "preparingAt"),
+                        kitchenReadyAt = optNullableString(it, "kitchenReadyAt"),
+                        servedAt = optNullableString(it, "servedAt"),
+                    )
+                )
+            }
+            return KitchenOrderUiBundle(order = order, items = items)
+        }
+
+        private fun optNullableString(obj: JSONObject, key: String): String? {
+            if (obj.isNull(key)) return null
+            val v = obj.optString(key, "")
+            return v.takeIf { it.isNotBlank() && it != "null" }
+        }
+    }
+}

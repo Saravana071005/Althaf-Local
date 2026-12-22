@@ -1,0 +1,28 @@
+
+# Node dependencies
+node_modules/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Android build files
+**/build/
+**/.gradle/
+**/intermediates/
+**/outputs/
+**/.cxx/
+
+# Generated files
+dist/
+coverage/
+*.log
+
+# IDE
+.idea/
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
