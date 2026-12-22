@@ -1,6 +1,8 @@
 $ErrorActionPreference = "Stop"
 
-$backendDir = "C:\Users\Admin\.gemini\antigravity\scratch\Althaf Food Court EXE\Original Project Copy\backend"
+$localBackend = Join-Path $PSScriptRoot "backend"
+$fallbackBackend = "C:\Users\Admin\.gemini\antigravity\scratch\Althaf Food Court EXE\Original Project Copy\backend"
+$backendDir = if (Test-Path (Join-Path $localBackend "src\server.js")) { $localBackend } else { $fallbackBackend }
 $entry = Join-Path $backendDir "src\server.js"
 
 if (-not (Test-Path $entry)) {

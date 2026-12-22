@@ -652,6 +652,9 @@ fun ChefDashboardScreen(
                             bundle = bundle,
                             effectiveServerNowMs = effectiveServerNowMs,
                             inFlightKeys = state.inFlightItemKeys,
+                            onStartPrep = { itemId, itemName ->
+                                vm.startItemPrep(bundle.order.id, itemId, itemName)
+                            },
                             onMarkReady = { itemId, itemName ->
                                 vm.markItemReady(bundle.order.id, itemId, itemName)
                             },
@@ -717,6 +720,7 @@ private fun KitchenOrderCard(
     bundle: KitchenOrderUiBundle,
     effectiveServerNowMs: Long,
     inFlightKeys: Set<String>,
+    onStartPrep: (String, String) -> Unit,
     onMarkReady: (String, String) -> Unit,
 ) {
     val order = bundle.order
@@ -882,7 +886,9 @@ private fun KitchenOrderCard(
                     KitchenDishRow(
                         item = item,
                         itemElapsedMs = itemElapsedMs,
+                        effectiveServerNowMs = effectiveServerNowMs,
                         isSubmitting = lockKey in inFlightKeys,
+                        onStartPrep = { onStartPrep(item.itemId, item.productName) },
                         onMarkReady = { onMarkReady(item.itemId, item.productName) },
                     )
                 }
@@ -895,24 +901,32 @@ private fun KitchenOrderCard(
 private fun KitchenDishRow(
     item: KitchenItem,
     itemElapsedMs: Long?,
+    effectiveServerNowMs: Long,
     isSubmitting: Boolean,
+    onStartPrep: () -> Unit,
     onMarkReady: () -> Unit,
 ) {
     val isReady = item.itemStatus == "READY"
     val isServed = item.itemStatus == "SERVED"
     val isCancelled = item.itemStatus == "CANCELLED"
+    val isPreparing = item.itemStatus == "PREPARING"
+    val prepElapsedMs = if (isPreparing && item.preparingAt != null) {
+        ServerTimeUtils.elapsedBetween(item.preparingAt, null, effectiveServerNowMs)
+    } else null
 
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = when {
             isServed -> Color(0xFFF1F5F9)
             isReady -> AlthafColors.EmeraldBg
+            isPreparing -> AlthafColors.AmberBg
             else -> Color.White
         },
         border = BorderStroke(
             1.dp,
             when {
                 isReady -> AlthafColors.Emerald.copy(alpha = 0.45f)
+                isPreparing -> AlthafColors.Amber.copy(alpha = 0.45f)
                 isServed -> AlthafColors.Border
                 else -> AlthafColors.Border
             },
@@ -949,13 +963,20 @@ private fun KitchenDishRow(
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (isReady || isServed) {
-                            "Prep: ${ServerTimeUtils.formatDurationMs(itemElapsedMs)} • Ready ${ServerTimeUtils.formatClock(item.kitchenReadyAt)}"
-                        } else {
-                            "Timer: ${ServerTimeUtils.formatDurationMs(itemElapsedMs)}"
+                        text = when {
+                            isReady || isServed ->
+                                "Prep: ${ServerTimeUtils.formatDurationMs(itemElapsedMs)} • Ready ${ServerTimeUtils.formatClock(item.kitchenReadyAt)}"
+                            isPreparing ->
+                                "Preparing: ${ServerTimeUtils.formatDurationMs(prepElapsedMs ?: itemElapsedMs)} • Total ${ServerTimeUtils.formatDurationMs(itemElapsedMs)}"
+                            else ->
+                                "Confirmed • Queue Timer: ${ServerTimeUtils.formatDurationMs(itemElapsedMs)}"
                         },
                         fontSize = 11.sp,
-                        color = if (isReady) AlthafColors.Emerald else AlthafColors.TextSecondary,
+                        color = when {
+                            isReady -> AlthafColors.Emerald
+                            isPreparing -> AlthafColors.Amber
+                            else -> AlthafColors.TextSecondary
+                        },
                         fontWeight = FontWeight.Medium,
                     )
                 }
@@ -1007,28 +1028,47 @@ private fun KitchenDishRow(
                     Text(text = "CANCELLED", color = AlthafColors.Crimson, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 else -> {
-                    Button(
-                        onClick = onMarkReady,
-                        enabled = !isSubmitting,
-                        shape = RoundedCornerShape(9.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AlthafColors.Emerald,
-                            contentColor = Color.White,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (isSubmitting) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Text(
-                                text = "Ready to Serve",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
+                        if (!isPreparing) {
+                            OutlinedButton(
+                                onClick = onStartPrep,
+                                enabled = !isSubmitting,
+                                shape = RoundedCornerShape(9.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    text = "Start Prep",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onMarkReady,
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(9.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AlthafColors.Emerald,
+                                contentColor = Color.White,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            if (isSubmitting) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Text(
+                                    text = "Ready to Serve",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
                         }
                     }
                 }
@@ -1050,18 +1090,18 @@ fun ServerConfigModal(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("LAN Backend Server Settings", fontWeight = FontWeight.Bold) },
+        title = { Text("Centralized Backend Settings", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Point this app to the PC running the central Althaf backend on your restaurant Wi-Fi.",
+                    text = "Connect this Chef app to your centralized Render HTTPS Backend URL or local PC server.",
                     fontSize = 12.sp,
                     color = AlthafColors.TextSecondary,
                 )
                 OutlinedTextField(
                     value = draftUrl,
                     onValueChange = { draftUrl = it },
-                    label = { Text("Backend Base URL") },
+                    label = { Text("Backend Base URL (https://...)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1070,13 +1110,13 @@ fun ServerConfigModal(
                         onClick = { draftUrl = BuildConfig.DEFAULT_SERVER_URL },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("PC LAN", fontSize = 11.sp)
+                        Text("Render Default", fontSize = 11.sp)
                     }
                     OutlinedButton(
                         onClick = { draftUrl = "http://10.0.2.2:5000" },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Emulator", fontSize = 11.sp)
+                        Text("Emulator Test", fontSize = 11.sp)
                     }
                 }
                 OutlinedButton(

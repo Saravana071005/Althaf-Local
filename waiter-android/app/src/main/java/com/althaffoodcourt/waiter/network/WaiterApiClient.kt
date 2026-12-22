@@ -58,14 +58,24 @@ class WaiterApiClient {
         try {
             client.newCall(req).execute().use { resp ->
                 val latency = System.currentTimeMillis() - startedAt
-                val root = JSONObject(resp.body?.string().orEmpty().ifBlank { "{}" })
+                val body = resp.body?.string().orEmpty()
+                val root = try {
+                    JSONObject(body.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    JSONObject()
+                }
                 val data = root.optJSONObject("data")
                 val dbConnected = data?.optBoolean("dbConnected", false) ?: false
-                val status = data?.optString("status", if (resp.isSuccessful) "healthy" else "error") ?: "unknown"
+                val status = data?.optString("status", if (resp.isSuccessful) "healthy" else "error")
+                    ?: if (resp.isSuccessful) "healthy" else "http-${resp.code}"
                 val serverNow = data?.optString("serverNow", "")?.takeIf { it.isNotBlank() }
                     ?: data?.optString("timestamp", "")
                 val msg = root.optString("message", "").ifBlank {
-                    if (resp.isSuccessful) "Server reachable" else "HTTP ${resp.code}"
+                    when {
+                        resp.isSuccessful && dbConnected -> "Server & Atlas connected"
+                        resp.isSuccessful -> "Server responded (non-JSON/no DB status)"
+                        else -> "Server returned HTTP ${resp.code} at $baseUrl"
+                    }
                 }
                 ServerHealthInfo(
                     ok = resp.isSuccessful && dbConnected,
@@ -82,6 +92,15 @@ class WaiterApiClient {
                 dbConnected = false,
                 status = "unreachable",
                 message = "Cannot reach $baseUrl (${e.localizedMessage ?: "network error"})",
+                serverNowMs = null,
+                latencyMs = System.currentTimeMillis() - startedAt,
+            )
+        } catch (e: Exception) {
+            ServerHealthInfo(
+                ok = false,
+                dbConnected = false,
+                status = "error",
+                message = "Unexpected response from $baseUrl (${e.localizedMessage ?: "parse error"})",
                 serverNowMs = null,
                 latencyMs = System.currentTimeMillis() - startedAt,
             )
@@ -402,7 +421,7 @@ class WaiterApiClient {
         } catch (e: IOException) {
             throw ApiException(
                 0,
-                "Cannot reach LAN Server at $baseUrl (${e.localizedMessage ?: "network error"})."
+                "Cannot reach centralized server at $baseUrl (${e.localizedMessage ?: "network error"})."
             )
         }
     }
@@ -431,6 +450,7 @@ class WaiterApiClient {
                         quantity = it.optInt("quantity", 1).coerceAtLeast(1),
                         itemStatus = it.optString("itemStatus", "PENDING"),
                         servedQuantity = it.optInt("servedQuantity", 0),
+                        confirmedAt = optNullableString(it, "confirmedAt"),
                         preparingAt = optNullableString(it, "preparingAt"),
                         kitchenReadyAt = optNullableString(it, "kitchenReadyAt"),
                         servedAt = optNullableString(it, "servedAt"),

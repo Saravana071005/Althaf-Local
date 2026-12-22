@@ -6,13 +6,23 @@ node_modules/
 .env
 .env.*
 !.env.example
+!.env.*.example
 
-# Android build files
+# Runtime uploads, backups & caches
+backend/public/uploads/
+backups/
+.eslintcache
+tmp/
+
+# Android build & signing files
 **/build/
 **/.gradle/
 **/intermediates/
 **/outputs/
 **/.cxx/
+**/local.properties
+*.jks
+*.keystore
 
 # Generated files
 dist/
@@ -21,6 +31,7 @@ coverage/
 
 # IDE
 .idea/
+*.iml
 .vscode/
 
 # OS files

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="68%">
+      <stop offset="0%" stop-color="#381d1d"/>
+      <stop offset="100%" stop-color="#170c0c"/>
+    </radialGradient>
+    <radialGradient id="glaze" cx="35%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#eb4028"/>
+      <stop offset="65%" stop-color="#a51c16"/>
+      <stop offset="100%" stop-color="#5d0b08"/>
+    </radialGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="12" flood-color="#000" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <ellipse cx="400" cy="322" rx="260" ry="188" fill="#272426" stroke="#c69749" stroke-width="3" stroke-opacity="0.55" filter="url(#sh)"/>
+  <g filter="url(#sh)">
+    <!-- 5 Crispy Chicken Lollipops fanned elegantly -->
+    <g transform="translate(260,330) rotate(-32)">
+      <rect x="-8" y="-92" width="16" height="84" rx="8" fill="#f2e6cf"/>
+      <circle cx="0" cy="-94" r="11" fill="#f7efe0"/>
+      <ellipse cx="0" cy="18" rx="34" ry="42" fill="url(#glaze)"/>
+    </g>
+    <g transform="translate(335,295) rotate(-14)">
+      <rect x="-8" y="-92" width="16" height="84" rx="8" fill="#f2e6cf"/>
+      <circle cx="0" cy="-94" r="11" fill="#f7efe0"/>
+      <ellipse cx="0" cy="18" rx="36" ry="44" fill="url(#glaze)"/>
+    </g>
+    <g transform="translate(415,286) rotate(4)">
+      <rect x="-8" y="-92" width="16" height="84" rx="8" fill="#f2e6cf"/>
+      <circle cx="0" cy="-94" r="11" fill="#f7efe0"/>
+      <ellipse cx="0" cy="18" rx="36" ry="44" fill="url(#glaze)"/>
+    </g>
+    <g transform="translate(492,306) rotate(22)">
+      <rect x="-8" y="-92" width="16" height="84" rx="8" fill="#f2e6cf"/>
+      <circle cx="0" cy="-94" r="11" fill="#f7efe0"/>
+      <ellipse cx="0" cy="18" rx="35" ry="42" fill="url(#glaze)"/>
+    </g>
+    <g transform="translate(382,366) rotate(12)">
+      <rect x="-8" y="-82" width="16" height="74" rx="8" fill="#f2e6cf"/>
+      <ellipse cx="0" cy="16" rx="34" ry="40" fill="url(#glaze)"/>
+    </g>
+  </g>
+  <!-- Mint dip cup -->
+  <circle cx="568" cy="368" r="46" fill="#f5ebd9"/>
+  <circle cx="568" cy="368" r="36" fill="#46a34e"/>
+  <!-- Sesame seeds & garnish -->
+  <g fill="#fff1cc">
+    <circle cx="340" cy="316" r="3"/>
+    <circle cx="412" cy="306" r="3"/>
+    <circle cx="486" cy="322" r="3"/>
+    <circle cx="385" cy="378" r="3"/>
+    <circle cx="272" cy="346" r="3"/>
+  </g>
+</svg>

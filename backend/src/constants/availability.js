@@ -1,0 +1,24 @@
+export const AVAILABILITY = {
+  AVAILABLE: 'AVAILABLE',
+  LIMITED: 'LIMITED',
+  OUT_OF_STOCK: 'OUT_OF_STOCK',
+  UNAVAILABLE: 'UNAVAILABLE',
+};
+
+export const AVAILABILITY_LIST = [
+  AVAILABILITY.AVAILABLE,
+  AVAILABILITY.LIMITED,
+  AVAILABILITY.OUT_OF_STOCK,
+  AVAILABILITY.UNAVAILABLE,
+];
+
+export const AVAILABILITY_LABELS = {
+  [AVAILABILITY.AVAILABLE]: 'Available',
+  [AVAILABILITY.LIMITED]: 'Limited Stock',
+  [AVAILABILITY.OUT_OF_STOCK]: 'Out of Stock',
+  [AVAILABILITY.UNAVAILABLE]: 'Unavailable',
+};
+
+export function isOrderBlockedAvailability(availability) {
+  return availability === AVAILABILITY.UNAVAILABLE || availability === AVAILABILITY.OUT_OF_STOCK;
+}

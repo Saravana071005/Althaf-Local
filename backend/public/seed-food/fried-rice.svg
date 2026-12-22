@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="65%">
+      <stop offset="0%" stop-color="#3a231c"/>
+      <stop offset="100%" stop-color="#1e110d"/>
+    </radialGradient>
+    <radialGradient id="plate" cx="50%" cy="45%" r="52%">
+      <stop offset="0%" stop-color="#fffcf7"/>
+      <stop offset="85%" stop-color="#efe3d0"/>
+      <stop offset="100%" stop-color="#d5c2a5"/>
+    </radialGradient>
+    <radialGradient id="riceBase" cx="48%" cy="44%" r="52%">
+      <stop offset="0%" stop-color="#f7d788"/>
+      <stop offset="65%" stop-color="#dca649"/>
+      <stop offset="100%" stop-color="#b57423"/>
+    </radialGradient>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#0d0604" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <circle cx="400" cy="310" r="228" fill="url(#plate)" filter="url(#shadow)"/>
+  <circle cx="400" cy="310" r="196" fill="none" stroke="#c69749" stroke-width="2" stroke-opacity="0.45"/>
+  <ellipse cx="400" cy="316" rx="164" ry="145" fill="url(#riceBase)"/>
+  <g fill="#f9e6b3" opacity="0.85">
+    <ellipse cx="330" cy="270" rx="12" ry="5" transform="rotate(24 330 270)"/>
+    <ellipse cx="420" cy="250" rx="13" ry="5" transform="rotate(-18 420 250)"/>
+    <ellipse cx="470" cy="320" rx="12" ry="5" transform="rotate(42 470 320)"/>
+    <ellipse cx="360" cy="360" rx="13" ry="5" transform="rotate(-32 360 360)"/>
+    <ellipse cx="300" cy="325" rx="11" ry="4" transform="rotate(14 300 325)"/>
+    <ellipse cx="440" cy="375" rx="12" ry="5" transform="rotate(5 440 375)"/>
+  </g>
+  <g fill="#9e391b">
+    <rect x="335" y="280" width="32" height="22" rx="8" transform="rotate(15 351 291)"/>
+    <rect x="425" y="295" width="34" height="24" rx="8" transform="rotate(-22 442 307)"/>
+    <rect x="372" y="335" width="30" height="20" rx="7" transform="rotate(8 387 345)"/>
+    <rect x="295" y="302" width="28" height="20" rx="7" transform="rotate(-12 309 312)"/>
+    <rect x="455" y="255" width="26" height="19" rx="7" transform="rotate(30 468 264)"/>
+  </g>
+  <g fill="#f5c946">
+    <circle cx="385" cy="274" r="9"/>
+    <circle cx="332" cy="336" r="8"/>
+    <circle cx="436" cy="346" r="9"/>
+    <circle cx="404" cy="312" r="7"/>
+  </g>
+  <g fill="#e65322">
+    <circle cx="362" cy="256" r="5"/>
+    <circle cx="470" cy="300" r="6"/>
+    <circle cx="318" cy="285" r="5"/>
+    <circle cx="406" cy="368" r="5"/>
+  </g>
+  <g fill="#3f8f3d">
+    <ellipse cx="390" cy="296" rx="14" ry="5" transform="rotate(-28 390 296)"/>
+    <ellipse cx="412" cy="322" rx="15" ry="5" transform="rotate(35 412 322)"/>
+    <ellipse cx="352" cy="318" rx="12" ry="4" transform="rotate(-10 352 318)"/>
+    <ellipse cx="445" cy="282" rx="13" ry="4" transform="rotate(18 445 282)"/>
+    <circle cx="370" cy="306" r="5"/>
+    <circle cx="432" cy="330" r="5"/>
+  </g>
+  <path d="M530 140 Q545 100 532 70 M560 155 Q578 112 562 82" fill="none" stroke="#fff6e5" stroke-width="4" stroke-linecap="round" opacity="0.25"/>
+</svg>

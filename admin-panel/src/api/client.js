@@ -92,12 +92,77 @@ export const ENV_ORDERING_APP_URL = normalizeBaseUrl(import.meta.env.VITE_ORDERI
 export const ENV_WAITER_APP_URL = normalizeBaseUrl(import.meta.env.VITE_WAITER_APP_URL);
 export const ENV_AVAILABILITY_APP_URL = normalizeBaseUrl(import.meta.env.VITE_AVAILABILITY_APP_URL);
 
-export const API_BASE_URL = (
-  (typeof window !== 'undefined' && window.__ALTAF_DESKTOP__?.apiBaseUrl) ||
-  import.meta.env.VITE_API_BASE_URL ||
-  (IS_DESKTOP_SHELL && typeof window !== 'undefined' ? window.location.origin : '') ||
-  'http://localhost:5000'
-).replace(/\/+$/, '');
+const CUSTOM_API_STORAGE_KEY = 'altaf_admin_custom_api_url';
+
+function readStoredCustomApiUrl() {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_API_STORAGE_KEY) || '';
+    const clean = normalizeBaseUrl(raw);
+    return isValidHttpUrl(clean) ? clean : '';
+  } catch {
+    return '';
+  }
+}
+
+export const DEFAULT_RENDER_API_URL = 'https://altaf-food-court-backend.onrender.com';
+
+export function getApiBaseUrl() {
+  const stored = typeof window !== 'undefined' ? readStoredCustomApiUrl() : '';
+  const desktopApi =
+    typeof window !== 'undefined' ? normalizeBaseUrl(window.__ALTAF_DESKTOP__?.apiBaseUrl) : '';
+  const envApi = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL);
+  const originFallback =
+    IS_DESKTOP_SHELL && typeof window !== 'undefined' ? normalizeBaseUrl(window.location.origin) : '';
+  const fallbackUrl = IS_DEV ? 'http://localhost:5000' : DEFAULT_RENDER_API_URL;
+
+  return (stored || desktopApi || envApi || originFallback || fallbackUrl).replace(/\/+$/, '');
+}
+
+export let API_BASE_URL = getApiBaseUrl();
+
+export async function setCustomApiBaseUrl(nextUrl) {
+  const clean = normalizeBaseUrl(nextUrl);
+  if (clean && !isValidHttpUrl(clean)) {
+    throw new Error('Backend URL must start with https:// or http://');
+  }
+  try {
+    if (clean) {
+      window.localStorage.setItem(CUSTOM_API_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(CUSTOM_API_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  if (typeof window !== 'undefined' && window.__ALTAF_DESKTOP__?.setBackendConfig) {
+    await window.__ALTAF_DESKTOP__
+      .setBackendConfig({
+        remoteApiUrl: clean,
+        mode: clean ? 'remote' : 'local',
+      })
+      .catch(() => {});
+  }
+
+  API_BASE_URL = getApiBaseUrl();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('altaf:api-url-changed', { detail: { url: API_BASE_URL } }));
+  }
+  return API_BASE_URL;
+}
+
+export async function checkBackendHealth(targetUrl = getApiBaseUrl()) {
+  const clean = normalizeBaseUrl(targetUrl);
+  if (!isValidHttpUrl(clean)) {
+    throw new Error('Enter a valid https:// or http:// server URL.');
+  }
+  const res = await fetch(`${clean}/api/health`);
+  const payload = await res.json().catch(() => ({ ok: false }));
+  if (!res.ok || payload.ok === false) {
+    throw new Error(payload.message || `Health check returned HTTP ${res.status}`);
+  }
+  return payload.data;
+}
 
 export const ORDERING_APP_URL =
   ENV_ORDERING_APP_URL || (IS_DEV || IS_DESKTOP_SHELL ? 'http://localhost:5173' : '');
@@ -354,7 +419,7 @@ export async function apiRequest(path, options = {}) {
     ...(options.headers || {}),
   };
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${getApiBaseUrl()}${path}`, {
     ...options,
     headers,
   });
@@ -375,7 +440,7 @@ export async function apiRequest(path, options = {}) {
 }
 
 export function createRealtimeSocket() {
-  return io(API_BASE_URL, {
+  return io(getApiBaseUrl(), {
     auth: (cb) => cb({ token: getAuthToken() }),
     transports: ['websocket', 'polling'],
     autoConnect: true,

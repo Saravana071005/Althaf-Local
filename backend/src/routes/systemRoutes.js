@@ -1,0 +1,17 @@
+import { Router } from 'express';
+import {
+  getSystemStatus,
+  runMongoBackup,
+  runMongoRestore,
+} from '../controllers/systemController.js';
+import { requireAdminOnly, requireAuth } from '../middleware/authMiddleware.js';
+import { requireDatabase } from '../middleware/dbReadyMiddleware.js';
+
+const router = Router();
+
+router.use(requireDatabase, requireAuth, requireAdminOnly);
+router.get('/status', getSystemStatus);
+router.post('/backup', runMongoBackup);
+router.post('/restore', runMongoRestore);
+
+export default router;

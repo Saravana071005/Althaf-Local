@@ -7,6 +7,15 @@ android {
     namespace = "com.althaffoodcourt.waiter"
     compileSdk = 34
 
+    val prodServerUrl = (project.findProperty("ALTHAF_API_BASE_URL") as String?)
+        ?.trim()
+        ?.trimEnd('/')
+        ?: "https://altaf-food-court-backend.onrender.com"
+    val devServerUrl = (project.findProperty("ALTHAF_DEV_API_BASE_URL") as String?)
+        ?.trim()
+        ?.trimEnd('/')
+        ?: "http://10.0.2.2:5000"
+
     defaultConfig {
         applicationId = "com.althaffoodcourt.waiter"
         minSdk = 24
@@ -14,7 +23,6 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://192.168.1.9:5000\"")
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -22,6 +30,7 @@ android {
 
     buildTypes {
         release {
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"$prodServerUrl\"")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -30,6 +39,14 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         debug {
+            val effectiveDebugUrl = if (project.hasProperty("ALTHAF_API_BASE_URL") &&
+                (project.findProperty("ALTHAF_API_BASE_URL") as String?) != "https://altaf-food-court-backend.onrender.com"
+            ) {
+                prodServerUrl
+            } else {
+                devServerUrl
+            }
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"$effectiveDebugUrl\"")
             isMinifyEnabled = false
         }
     }

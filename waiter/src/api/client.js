@@ -1,7 +1,10 @@
 import { io } from 'socket.io-client';
 
+export const DEFAULT_RENDER_API_URL = 'https://altaf-food-court-backend.onrender.com';
+
 export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.DEV ? 'http://localhost:5000' : DEFAULT_RENDER_API_URL)
 ).replace(/\/+$/, '');
 
 const TOKEN_STORAGE_KEY = 'altaf_waiter_token';

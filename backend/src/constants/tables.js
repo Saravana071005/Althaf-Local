@@ -1,0 +1,36 @@
+export const TABLE_COUNT = 6;
+export const TABLE_CAPACITY = 4;
+
+export const TABLE_OCCUPANCY = {
+  AVAILABLE: 'AVAILABLE',
+  OCCUPIED: 'OCCUPIED',
+  HAS_ACTIVE_ORDER: 'HAS_ACTIVE_ORDER',
+};
+
+export const TABLE_OCCUPANCY_LABELS = {
+  AVAILABLE: 'Available',
+  OCCUPIED: 'Occupied',
+  HAS_ACTIVE_ORDER: 'Has Active Order',
+};
+
+export const TABLE_ENGAGEMENT_STATUS = {
+  AVAILABLE: 'AVAILABLE',
+  WAITER_ASSIGNED: 'WAITER_ASSIGNED',
+  OCCUPIED: 'OCCUPIED',
+  ORDER_PENDING: 'ORDER_PENDING',
+  PREPARING: 'PREPARING',
+  SERVED: 'SERVED',
+  BILL_PENDING: 'BILL_PENDING',
+  COMPLETED: 'COMPLETED',
+};
+
+export const TABLE_ENGAGEMENT_LABELS = {
+  AVAILABLE: 'Available',
+  WAITER_ASSIGNED: 'Waiter Assigned',
+  OCCUPIED: 'Occupied',
+  ORDER_PENDING: 'Order Pending',
+  PREPARING: 'Preparing',
+  SERVED: 'Served',
+  BILL_PENDING: 'Bill Pending',
+  COMPLETED: 'Completed',
+};

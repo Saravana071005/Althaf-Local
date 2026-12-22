@@ -51,14 +51,23 @@ class ChefApiClient {
             client.newCall(req).execute().use { resp ->
                 val latency = System.currentTimeMillis() - startedAt
                 val body = resp.body?.string().orEmpty()
-                val root = JSONObject(body.ifBlank { "{}" })
+                val root = try {
+                    JSONObject(body.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    JSONObject()
+                }
                 val data = root.optJSONObject("data")
                 val dbConnected = data?.optBoolean("dbConnected", false) ?: false
-                val status = data?.optString("status", if (resp.isSuccessful) "healthy" else "error") ?: "unknown"
+                val status = data?.optString("status", if (resp.isSuccessful) "healthy" else "error")
+                    ?: if (resp.isSuccessful) "healthy" else "http-${resp.code}"
                 val serverNow = data?.optString("serverNow", "")?.takeIf { it.isNotBlank() }
                     ?: data?.optString("timestamp", "")
                 val msg = root.optString("message", "").ifBlank {
-                    if (resp.isSuccessful) "Server reachable" else "HTTP ${resp.code}"
+                    when {
+                        resp.isSuccessful && dbConnected -> "Server & Atlas connected"
+                        resp.isSuccessful -> "Server responded (non-JSON/no DB status)"
+                        else -> "Server returned HTTP ${resp.code} at $baseUrl"
+                    }
                 }
                 ServerHealthInfo(
                     ok = resp.isSuccessful && dbConnected,
@@ -75,6 +84,15 @@ class ChefApiClient {
                 dbConnected = false,
                 status = "unreachable",
                 message = "Cannot reach $baseUrl (${e.localizedMessage ?: "network error"})",
+                serverNowMs = null,
+                latencyMs = System.currentTimeMillis() - startedAt,
+            )
+        } catch (e: Exception) {
+            ServerHealthInfo(
+                ok = false,
+                dbConnected = false,
+                status = "error",
+                message = "Unexpected response from $baseUrl (${e.localizedMessage ?: "parse error"})",
                 serverNowMs = null,
                 latencyMs = System.currentTimeMillis() - startedAt,
             )
@@ -163,14 +181,15 @@ class ChefApiClient {
             executeJson(req, baseUrl)
         }
 
-    suspend fun markItemReady(
+    suspend fun updateItemKitchenStatus(
         baseUrl: String,
         token: String,
         orderId: String,
         itemId: String,
+        targetStatus: String,
     ): Pair<KitchenOrderUiBundle, Long?> = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
-            put("status", "READY")
+            put("status", targetStatus)
         }
         val req = Request.Builder()
             .url("$baseUrl/api/orders/$orderId/items/$itemId/kitchen-status")
@@ -208,7 +227,7 @@ class ChefApiClient {
         } catch (e: IOException) {
             throw ApiException(
                 0,
-                "Cannot reach server at $baseUrl. Check Wi-Fi and LAN Server URL (${e.localizedMessage ?: "network error"})."
+                "Cannot reach centralized server at $baseUrl. Check internet/Wi-Fi and Server URL (${e.localizedMessage ?: "network error"})."
             )
         }
     }
@@ -255,6 +274,7 @@ class ChefApiClient {
                         quantity = it.optInt("quantity", 1).coerceAtLeast(1),
                         itemStatus = it.optString("itemStatus", "PENDING"),
                         servedQuantity = it.optInt("servedQuantity", 0),
+                        confirmedAt = optNullableString(it, "confirmedAt"),
                         preparingAt = optNullableString(it, "preparingAt"),
                         kitchenReadyAt = optNullableString(it, "kitchenReadyAt"),
                         servedAt = optNullableString(it, "servedAt"),

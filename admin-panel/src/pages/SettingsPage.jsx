@@ -48,8 +48,15 @@ export default function SettingsPage() {
     updateWaiterAccount,
     deleteWaiterAccount,
     changeOwnPassword,
+    currentApiUrl,
+    switchBackendUrl,
+    testBackendUrl,
     showToast,
   } = useAdmin();
+
+  const [remoteUrlDraft, setRemoteUrlDraft] = useState(() => currentApiUrl || '');
+  const [testingRemote, setTestingRemote] = useState(false);
+  const [remoteStatusMsg, setRemoteStatusMsg] = useState('');
 
   const [newChef, setNewChef] = useState({ chefId: '', name: '', password: '' });
   const [creatingChef, setCreatingChef] = useState(false);
@@ -205,47 +212,102 @@ export default function SettingsPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.2rem', maxWidth: 900 }}>
-      <section className="card" style={{ padding: '1.15rem 1.25rem', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
-        <div>
-          <strong style={{ color: 'var(--color-burgundy-dark)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <Server size={17} /> Shared MongoDB Atlas Database &amp; Cloudinary Health
-          </strong>
-          <div style={{ fontSize: '0.82rem', color: 'var(--color-muted)', marginTop: 3 }}>
-            Backend API: <code>{API_BASE_URL}</code> • Shared MongoDB Database:{' '}
-            <code>{health?.dbName || 'altaf_food_court'}</code>
-            {health?.dbPoolMaxSize ? ` • Pool: ${health.dbPoolMaxSize}` : ''}
-          </div>
-          {!health?.dbConnected && health?.dbError ? (
-            <div style={{ fontSize: '0.8rem', color: 'var(--status-unavailable-text)', marginTop: 4, fontWeight: 600 }}>
-              {health.dbError}
+      <section className="card" style={{ padding: '1.15rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+          <div>
+            <strong style={{ color: 'var(--color-burgundy-dark)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Server size={17} /> Centralized Backend, MongoDB Atlas &amp; Cloudinary Health
+            </strong>
+            <div style={{ fontSize: '0.82rem', color: 'var(--color-muted)', marginTop: 3 }}>
+              Backend API: <code>{currentApiUrl || API_BASE_URL}</code> • Runtime: <code>{health?.runtime || 'local'}</code> • Shared MongoDB Database:{' '}
+              <code>{health?.dbName || 'altaf_food_court'}</code>
+              {health?.dbPoolMaxSize ? ` • Pool: ${health.dbPoolMaxSize}` : ''}
             </div>
-          ) : null}
+            {!health?.dbConnected && health?.dbError ? (
+              <div style={{ fontSize: '0.8rem', color: 'var(--status-unavailable-text)', marginTop: 4, fontWeight: 600 }}>
+                {health.dbError}
+              </div>
+            ) : null}
+          </div>
+          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <span className={`badge ${health?.dbConnected ? 'badge-available' : 'badge-unavailable'}`}>
+              MongoDB Atlas: {health?.dbConnected ? 'Connected' : health?.state || 'Disconnected'}
+            </span>
+            <span className={`badge ${health?.cloudinaryConfigured ? 'badge-available' : 'badge-limited'}`}>
+              Cloudinary: {health?.cloudinaryConfigured ? 'Configured' : 'Local Fallback'}
+            </span>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => {
+                fetchHealth();
+                loadSystemDiagnostics();
+              }}
+            >
+              <RefreshCw size={13} /> Check Health
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={backingUpMongo || !health?.dbConnected}
+              onClick={handleRunBackup}
+            >
+              <DatabaseBackup size={13} /> {backingUpMongo ? 'Backing up...' : 'Create Backup Snapshot'}
+            </button>
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
-          <span className={`badge ${health?.dbConnected ? 'badge-available' : 'badge-unavailable'}`}>
-            MongoDB Atlas: {health?.dbConnected ? 'Connected' : health?.state || 'Disconnected'}
-          </span>
-          <span className={`badge ${health?.cloudinaryConfigured ? 'badge-available' : 'badge-limited'}`}>
-            Cloudinary: {health?.cloudinaryConfigured ? 'Configured' : 'Local Fallback'}
-          </span>
+
+        <div style={{ borderTop: '1px dashed var(--border-default)', paddingTop: '0.75rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+          <input
+            type="url"
+            className="input-field"
+            style={{ flex: '1 1 280px' }}
+            value={remoteUrlDraft}
+            onChange={(e) => setRemoteUrlDraft(e.target.value)}
+            placeholder="https://altaf-food-court-backend.onrender.com (leave empty for local fallback)"
+          />
           <button
             type="button"
             className="btn btn-outline btn-sm"
-            onClick={() => {
-              fetchHealth();
-              loadSystemDiagnostics();
+            disabled={testingRemote}
+            onClick={async () => {
+              setTestingRemote(true);
+              setRemoteStatusMsg('');
+              try {
+                const info = await testBackendUrl(remoteUrlDraft);
+                setRemoteStatusMsg(
+                  info?.dbConnected
+                    ? `Reachable • ${info.runtime || 'backend'} • DB Connected (${info.dbName})`
+                    : `Connected but DB status: ${info?.status || 'degraded'}`
+                );
+              } catch (err) {
+                setRemoteStatusMsg(`Test failed: ${err.message}`);
+              } finally {
+                setTestingRemote(false);
+              }
             }}
           >
-            <RefreshCw size={13} /> Check Health
+            {testingRemote ? 'Testing...' : 'Test Render URL'}
           </button>
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={backingUpMongo || !health?.dbConnected}
-            onClick={handleRunBackup}
+            onClick={async () => {
+              try {
+                await switchBackendUrl(remoteUrlDraft);
+                setRemoteStatusMsg('Saved backend URL cleanly.');
+              } catch (err) {
+                showToast(err.message || 'Invalid server URL.', 'error');
+              }
+            }}
           >
-            <DatabaseBackup size={13} /> {backingUpMongo ? 'Backing up...' : 'Create Backup Snapshot'}
+            Save &amp; Connect
           </button>
+          {remoteStatusMsg ? (
+            <div style={{ width: '100%', fontSize: '0.78rem', fontWeight: 600, color: 'var(--brand-navy)' }}>
+              {remoteStatusMsg}
+            </div>
+          ) : null}
         </div>
       </section>
 

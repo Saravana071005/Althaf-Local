@@ -14,9 +14,12 @@ import {
 } from '../../../../shared/constants/orderStatus.js';
 import {
   apiRequest,
+  checkBackendHealth,
   createRealtimeSocket,
+  getApiBaseUrl,
   getAuthToken,
   setAuthToken,
+  setCustomApiBaseUrl,
 } from '../api/client';
 
 const AdminContext = createContext(null);
@@ -105,6 +108,8 @@ function upsertSingleOrder(prevOrders, incomingOrder) {
 }
 
 export function AdminProvider({ children }) {
+  const [apiVersion, setApiVersion] = useState(0);
+  const [currentApiUrl, setCurrentApiUrl] = useState(() => getApiBaseUrl());
   const [user, setUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [loadingData, setLoadingData] = useState(false);
@@ -278,6 +283,21 @@ export function AdminProvider({ children }) {
     }
   }, [user, showToast]);
 
+  const switchBackendUrl = useCallback(
+    async (nextUrl) => {
+      const updated = await setCustomApiBaseUrl(nextUrl);
+      setCurrentApiUrl(updated);
+      setAuthToken('');
+      setUser(null);
+      setApiVersion((v) => v + 1);
+      showToast(`Backend server switched to ${updated}`, 'success');
+      return updated;
+    },
+    [showToast]
+  );
+
+  const testBackendUrl = useCallback(async (url) => checkBackendHealth(url), []);
+
   useEffect(() => {
     let active = true;
     const token = getAuthToken();
@@ -306,7 +326,7 @@ export function AdminProvider({ children }) {
     return () => {
       active = false;
     };
-  }, [fetchHealth]);
+  }, [fetchHealth, apiVersion]);
 
   // Role-isolated Socket.IO subscriptions + 4s HTTP polling fallback
   useEffect(() => {
@@ -573,6 +593,15 @@ export function AdminProvider({ children }) {
       }
     };
 
+    const handleAdminItemReady = (payload) => {
+      if (!mounted) return;
+      const itemName = payload?.item?.productName || 'Dish';
+      const code = payload?.orderCode || '';
+      const tbl = payload?.tableNumber ? `Table ${String(payload.tableNumber).padStart(2, '0')} • ` : '';
+      showToast(`${tbl}${itemName} is Ready to Serve (${code})`, 'success');
+      reloadOrdersAndTables();
+    };
+
     socket.on('connect', handleSocketConnect);
     socket.on('disconnect', handleSocketDisconnect);
     socket.on('connect_error', handleSocketDisconnect);
@@ -583,6 +612,7 @@ export function AdminProvider({ children }) {
     socket.on('order:created', handleOrderCreated);
     socket.on('order_updated', handleOrderUpdated);
     socket.on('order:updated', handleOrderUpdated);
+    socket.on('admin:item:ready', handleAdminItemReady);
     socket.on('notification:created', handleNotificationCreated);
     socket.on('notification:updated', handleNotificationUpdated);
     socket.on('table:updated', reloadTables);
@@ -621,6 +651,7 @@ export function AdminProvider({ children }) {
       socket.off('order:created', handleOrderCreated);
       socket.off('order_updated', handleOrderUpdated);
       socket.off('order:updated', handleOrderUpdated);
+      socket.off('admin:item:ready', handleAdminItemReady);
       socket.off('notification:created', handleNotificationCreated);
       socket.off('notification:updated', handleNotificationUpdated);
       socket.off('table:updated', reloadTables);
@@ -1415,6 +1446,9 @@ export function AdminProvider({ children }) {
       revokeCustomerQrCode,
       assignTableWaiter,
       changeOwnPassword,
+      currentApiUrl,
+      switchBackendUrl,
+      testBackendUrl,
     }),
     [
       user,
@@ -1423,6 +1457,9 @@ export function AdminProvider({ children }) {
       apiError,
       realtimeStatus,
       lastSyncedAt,
+      currentApiUrl,
+      switchBackendUrl,
+      testBackendUrl,
       products,
       categories,
       orders,

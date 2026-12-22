@@ -1279,15 +1279,19 @@ private fun WaiterOrderCard(
                             )
                             Text(
                                 text = when (item.itemStatus) {
+                                    "CONFIRMED" -> "Confirmed • Kitchen Queued"
+                                    "PREPARING" -> "Preparing in Kitchen"
                                     "READY" -> "Ready Wait: ${ServerTimeUtils.formatDurationMs(itemReadyWaitMs)}${if (overdue) " (OVER 8M)" else ""}"
                                     "SERVED" -> "Served at ${ServerTimeUtils.formatClock(item.servedAt)}"
                                     "CANCELLED" -> "Cancelled"
-                                    else -> "Status: ${item.itemStatus}"
+                                    else -> "Pending Admin Review"
                                 },
                                 fontSize = 11.sp,
                                 color = when {
                                     overdue -> AlthafColors.Crimson
                                     item.itemStatus == "READY" -> AlthafColors.Emerald
+                                    item.itemStatus == "PREPARING" -> AlthafColors.Amber
+                                    item.itemStatus == "CONFIRMED" -> AlthafColors.Indigo
                                     else -> AlthafColors.TextSecondary
                                 },
                                 fontWeight = if (item.itemStatus == "READY") FontWeight.Bold else FontWeight.Normal,
@@ -1409,18 +1413,18 @@ fun ServerConfigModal(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("LAN Backend Server Settings", fontWeight = FontWeight.Bold) },
+        title = { Text("Centralized Backend Settings", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Point this app to the PC running the central Althaf backend on your restaurant Wi-Fi.",
+                    text = "Connect this Waiter app to your centralized Render HTTPS Backend URL or local PC server.",
                     fontSize = 12.sp,
                     color = AlthafColors.TextSecondary,
                 )
                 OutlinedTextField(
                     value = draftUrl,
                     onValueChange = { draftUrl = it },
-                    label = { Text("Backend Base URL") },
+                    label = { Text("Backend Base URL (https://...)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1429,13 +1433,13 @@ fun ServerConfigModal(
                         onClick = { draftUrl = BuildConfig.DEFAULT_SERVER_URL },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("PC LAN", fontSize = 11.sp)
+                        Text("Render Default", fontSize = 11.sp)
                     }
                     OutlinedButton(
                         onClick = { draftUrl = "http://10.0.2.2:5000" },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Emulator", fontSize = 11.sp)
+                        Text("Emulator Test", fontSize = 11.sp)
                     }
                 }
                 OutlinedButton(

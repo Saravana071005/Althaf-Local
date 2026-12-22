@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="68%">
+      <stop offset="0%" stop-color="#451916"/>
+      <stop offset="100%" stop-color="#1b0908"/>
+    </radialGradient>
+    <radialGradient id="plate" cx="50%" cy="45%" r="52%">
+      <stop offset="0%" stop-color="#fdf9f2"/>
+      <stop offset="85%" stop-color="#ead9c0"/>
+      <stop offset="100%" stop-color="#c9b292"/>
+    </radialGradient>
+    <radialGradient id="piece" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#e84b2c"/>
+      <stop offset="60%" stop-color="#b52216"/>
+      <stop offset="100%" stop-color="#6c1009"/>
+    </radialGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#000" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <circle cx="400" cy="306" r="226" fill="url(#plate)" filter="url(#sh)"/>
+  <circle cx="400" cy="306" r="196" fill="none" stroke="#6e1423" stroke-opacity="0.2" stroke-width="2"/>
+  <g filter="url(#sh)">
+    <ellipse cx="345" cy="272" rx="46" ry="34" fill="url(#piece)" transform="rotate(-16 345 272)"/>
+    <ellipse cx="435" cy="264" rx="44" ry="32" fill="url(#piece)" transform="rotate(22 435 264)"/>
+    <ellipse cx="395" cy="322" rx="52" ry="38" fill="url(#piece)"/>
+    <ellipse cx="322" cy="346" rx="42" ry="30" fill="url(#piece)" transform="rotate(14 322 346)"/>
+    <ellipse cx="458" cy="342" rx="45" ry="32" fill="url(#piece)" transform="rotate(-20 458 342)"/>
+    <ellipse cx="390" cy="240" rx="38" ry="27" fill="url(#piece)" transform="rotate(8 390 240)"/>
+    <ellipse cx="385" cy="384" rx="42" ry="28" fill="url(#piece)" transform="rotate(-8 385 384)"/>
+  </g>
+  <g fill="#2e6f2b">
+    <ellipse cx="372" cy="285" rx="18" ry="8" transform="rotate(-35 372 285)"/>
+    <ellipse cx="430" cy="312" rx="17" ry="8" transform="rotate(28 430 312)"/>
+    <ellipse cx="352" cy="355" rx="16" ry="7" transform="rotate(-15 352 355)"/>
+    <ellipse cx="424" cy="242" rx="15" ry="7" transform="rotate(42 424 242)"/>
+  </g>
+  <g fill="none" stroke="#d89be8" stroke-width="5" opacity="0.8">
+    <circle cx="265" cy="280" r="24"/>
+    <circle cx="275" cy="292" r="18"/>
+  </g>
+  <path d="M510 385 A42 42 0 0 1 565 340 L535 395 Z" fill="#e9e238"/>
+  <path d="M518 382 A32 32 0 0 1 558 349 L536 388 Z" fill="#fff79c"/>
+</svg>

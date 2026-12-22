@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="68%">
+      <stop offset="0%" stop-color="#3c1b15"/>
+      <stop offset="100%" stop-color="#190907"/>
+    </radialGradient>
+    <radialGradient id="saucy" cx="35%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#e35624"/>
+      <stop offset="65%" stop-color="#a82610"/>
+      <stop offset="100%" stop-color="#611206"/>
+    </radialGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#000" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <circle cx="400" cy="306" r="224" fill="#f7efe2" stroke="#c69749" stroke-width="4" filter="url(#sh)"/>
+  <circle cx="400" cy="306" r="186" fill="#3a160c" opacity="0.1"/>
+  <g filter="url(#sh)">
+    <circle cx="342" cy="272" r="36" fill="url(#saucy)"/>
+    <circle cx="424" cy="260" r="38" fill="url(#saucy)"/>
+    <circle cx="468" cy="322" r="35" fill="url(#saucy)"/>
+    <circle cx="395" cy="330" r="42" fill="url(#saucy)"/>
+    <circle cx="322" cy="340" r="34" fill="url(#saucy)"/>
+    <circle cx="402" cy="388" r="35" fill="url(#saucy)"/>
+    <circle cx="384" cy="236" r="30" fill="url(#saucy)"/>
+  </g>
+  <g fill="#42a346">
+    <rect x="355" y="286" width="22" height="16" rx="4" transform="rotate(18 366 294)"/>
+    <rect x="432" y="302" width="24" height="16" rx="4" transform="rotate(-22 444 310)"/>
+    <circle cx="388" cy="336" r="6"/>
+    <circle cx="332" cy="316" r="5"/>
+    <circle cx="445" cy="350" r="5"/>
+  </g>
+</svg>

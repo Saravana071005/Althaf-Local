@@ -351,7 +351,33 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startItemPrep(orderId: String, itemId: String, itemName: String) {
+        transitionItemKitchenStatus(
+            orderId = orderId,
+            itemId = itemId,
+            itemName = itemName,
+            targetStatus = "PREPARING",
+            successLabel = "$itemName started cooking",
+        )
+    }
+
     fun markItemReady(orderId: String, itemId: String, itemName: String) {
+        transitionItemKitchenStatus(
+            orderId = orderId,
+            itemId = itemId,
+            itemName = itemName,
+            targetStatus = "READY",
+            successLabel = "$itemName marked Ready to Serve",
+        )
+    }
+
+    private fun transitionItemKitchenStatus(
+        orderId: String,
+        itemId: String,
+        itemName: String,
+        targetStatus: String,
+        successLabel: String,
+    ) {
         val lockKey = "$orderId::$itemId"
         if (lockKey in _uiState.value.inFlightItemKeys) return
         val token = prefs.getToken() ?: return
@@ -362,7 +388,13 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
                 st.copy(inFlightItemKeys = st.inFlightItemKeys + lockKey, queueError = null)
             }
             try {
-                val (updatedBundle, serverNowMs) = api.markItemReady(baseUrl, token, orderId, itemId)
+                val (updatedBundle, serverNowMs) = api.updateItemKitchenStatus(
+                    baseUrl = baseUrl,
+                    token = token,
+                    orderId = orderId,
+                    itemId = itemId,
+                    targetStatus = targetStatus,
+                )
                 _uiState.update { st ->
                     val list = st.orders.map { if (it.order.id == orderId) updatedBundle else it }
                     val offset = serverNowMs?.let { it - System.currentTimeMillis() }
@@ -371,7 +403,7 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
                         orders = sortKitchenOrders(list),
                         inFlightItemKeys = st.inFlightItemKeys - lockKey,
                         serverClockOffsetMs = offset,
-                        actionBanner = "$itemName marked Ready to Serve",
+                        actionBanner = successLabel,
                     )
                 }
             } catch (e: ApiException) {

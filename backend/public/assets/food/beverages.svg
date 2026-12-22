@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7eedc"/>
+      <stop offset="100%" stop-color="#e5cfad"/>
+    </linearGradient>
+    <linearGradient id="drink1" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#d7f79a"/>
+      <stop offset="60%" stop-color="#8edb5c"/>
+      <stop offset="100%" stop-color="#48a842"/>
+    </linearGradient>
+    <linearGradient id="drink2" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffd25a"/>
+      <stop offset="100%" stop-color="#e68a1c"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="16" stdDeviation="14" flood-color="#4d2b15" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <ellipse cx="400" cy="485" rx="250" ry="34" fill="#d3b992" opacity="0.5"/>
+  <!-- Tall Lime Cooler Glass -->
+  <g filter="url(#sh)">
+    <path d="M265 140 L375 140 L358 465 C356 480, 284 480, 282 465 Z" fill="rgba(255,255,255,0.65)" stroke="#ffffff" stroke-width="4"/>
+    <path d="M273 195 L367 195 L353 458 C351 468, 289 468, 287 458 Z" fill="url(#drink1)"/>
+    <rect x="290" y="218" width="28" height="28" rx="6" fill="rgba(255,255,255,0.45)" transform="rotate(16 304 232)"/>
+    <rect x="322" y="248" width="26" height="26" rx="6" fill="rgba(255,255,255,0.42)" transform="rotate(-12 335 261)"/>
+    <circle cx="320" cy="195" r="32" fill="#82cc38" stroke="#f7ffe0" stroke-width="4"/>
+    <path d="M352 74 L322 250" stroke="#6e1423" stroke-width="9" stroke-linecap="round"/>
+  </g>
+  <!-- Second Golden Cooler / Lassi Glass -->
+  <g filter="url(#sh)">
+    <path d="M435 170 L545 170 L528 465 C526 480, 454 480, 452 465 Z" fill="rgba(255,255,255,0.7)" stroke="#ffffff" stroke-width="4"/>
+    <path d="M443 215 L537 215 L523 458 C521 468, 459 468, 457 458 Z" fill="url(#drink2)"/>
+    <ellipse cx="490" cy="215" rx="47" ry="12" fill="#ffe794"/>
+    <path d="M518 96 L490 250" stroke="#c69749" stroke-width="9" stroke-linecap="round"/>
+  </g>
+  <!-- Fresh Lime & Mint Leaves -->
+  <ellipse cx="295" cy="180" rx="20" ry="10" fill="#298a3b" transform="rotate(-35 295 180)"/>
+  <ellipse cx="332" cy="176" rx="18" ry="9" fill="#3da84f" transform="rotate(25 332 176)"/>
+  <circle cx="220" cy="462" r="36" fill="#71bd37"/>
+  <circle cx="220" cy="462" r="29" fill="#eaf78d"/>
+</svg>

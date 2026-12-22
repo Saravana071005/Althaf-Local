@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="68%">
+      <stop offset="0%" stop-color="#2c3322"/>
+      <stop offset="100%" stop-color="#151910"/>
+    </radialGradient>
+    <radialGradient id="plate" cx="50%" cy="45%" r="52%">
+      <stop offset="0%" stop-color="#fffef9"/>
+      <stop offset="85%" stop-color="#ece3d0"/>
+      <stop offset="100%" stop-color="#cabca3"/>
+    </radialGradient>
+    <radialGradient id="riceVeg" cx="48%" cy="44%" r="52%">
+      <stop offset="0%" stop-color="#fff5d6"/>
+      <stop offset="70%" stop-color="#eedaa8"/>
+      <stop offset="100%" stop-color="#d2b578"/>
+    </radialGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#000" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <circle cx="400" cy="306" r="226" fill="url(#plate)" filter="url(#sh)"/>
+  <ellipse cx="400" cy="312" rx="164" ry="145" fill="url(#riceVeg)"/>
+  <!-- Paneer cubes & colorful veggies -->
+  <g fill="#fff8e8" stroke="#d5943c" stroke-width="3">
+    <rect x="330" y="268" width="32" height="28" rx="6" transform="rotate(14 346 282)"/>
+    <rect x="425" y="286" width="34" height="28" rx="6" transform="rotate(-18 442 300)"/>
+    <rect x="372" y="340" width="30" height="26" rx="6" transform="rotate(8 387 353)"/>
+    <rect x="305" y="325" width="28" height="25" rx="6" transform="rotate(-12 319 337)"/>
+  </g>
+  <g fill="#2e8b3c">
+    <circle cx="390" cy="260" r="7"/>
+    <circle cx="468" cy="332" r="7"/>
+    <circle cx="348" cy="316" r="6"/>
+    <circle cx="418" cy="368" r="7"/>
+    <circle cx="290" cy="292" r="6"/>
+    <circle cx="445" cy="248" r="6"/>
+  </g>
+  <g fill="#e65a24">
+    <rect x="380" y="302" width="16" height="12" rx="3" transform="rotate(24 388 308)"/>
+    <rect x="342" y="368" width="16" height="12" rx="3" transform="rotate(-15 350 374)"/>
+    <rect x="456" y="294" width="15" height="11" rx="3" transform="rotate(10 463 299)"/>
+  </g>
+</svg>

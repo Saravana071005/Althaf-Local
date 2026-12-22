@@ -90,6 +90,9 @@ function getItemPillStyle(status, isDelayed = false) {
   if (status === ITEM_STATUS.SERVED) {
     return { background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd' };
   }
+  if (status === ITEM_STATUS.CONFIRMED) {
+    return { background: '#e0e7ff', color: '#3730a3', border: '1px solid #c7d2fe' };
+  }
   return { background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' };
 }
 

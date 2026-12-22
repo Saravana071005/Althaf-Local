@@ -24,6 +24,7 @@ data class KitchenItem(
     val quantity: Int,
     val itemStatus: String,
     val servedQuantity: Int,
+    val confirmedAt: String?,
     val preparingAt: String?,
     val kitchenReadyAt: String?,
     val servedAt: String?,
