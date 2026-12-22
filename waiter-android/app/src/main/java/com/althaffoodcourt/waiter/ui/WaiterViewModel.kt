@@ -24,6 +24,9 @@ import com.althaffoodcourt.waiter.data.WaiterUser
 import com.althaffoodcourt.waiter.network.ApiException
 import com.althaffoodcourt.waiter.network.WaiterApiClient
 import com.althaffoodcourt.waiter.network.WaiterSocketManager
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,7 +47,6 @@ data class WaiterUiState(
     val serverUrl: String = "",
     val healthInfo: ServerHealthInfo? = null,
     val checkingHealth: Boolean = false,
-    val showServerDialog: Boolean = false,
     val restoringSession: Boolean = true,
     val user: WaiterUser? = null,
     val loggingIn: Boolean = false,
@@ -78,13 +80,20 @@ data class WaiterUiState(
     val socketState: SocketConnState = SocketConnState.DISCONNECTED,
     val soundEnabled: Boolean = true,
     val serverClockOffsetMs: Long = 0L,
-    val localTickMs: Long = System.currentTimeMillis(),
 )
 
 class WaiterViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = WaiterPrefs(application)
     private val api = WaiterApiClient()
     private var pendingClientRequestId: String = UUID.randomUUID().toString()
+    private var refreshJob: Job? = null
+    private var debouncedRefreshJob: Job? = null
+    private var menuJob: Job? = null
+    private var lastDashboardFetchMs: Long = 0L
+    private var lastMenuFetchMs: Long = 0L
+
+    private val _tickerFlow = MutableStateFlow(System.currentTimeMillis())
+    val tickerFlow: StateFlow<Long> = _tickerFlow.asStateFlow()
 
     private val _uiState = MutableStateFlow(
         WaiterUiState(
@@ -98,8 +107,8 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     private val socketManager = WaiterSocketManager(
         onStateChanged = { state, _ ->
             _uiState.update { it.copy(socketState = state) }
-            if (state == SocketConnState.CONNECTED) {
-                refreshDashboard(silent = true)
+            if (state == SocketConnState.CONNECTED && (System.currentTimeMillis() - lastDashboardFetchMs) > 2500L) {
+                scheduleCoalescedDashboardRefresh(delayMs = 150L)
             }
         },
         onRealtimeSignal = { evt, payload ->
@@ -113,16 +122,17 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startTimersAndPolling() {
+        // Dedicated 1s ticker updates only timer leaf text without recomposing tables/menu/orders
         viewModelScope.launch {
             while (true) {
                 delay(1000L)
-                _uiState.update { it.copy(localTickMs = System.currentTimeMillis()) }
+                _tickerFlow.value = System.currentTimeMillis()
             }
         }
         viewModelScope.launch {
             var tick = 0
             while (true) {
-                delay(4000L)
+                delay(5000L)
                 tick += 1
                 val st = _uiState.value
                 if (st.user != null && prefs.getToken() != null) {
@@ -176,14 +186,7 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun openServerDialog(show: Boolean) {
-        _uiState.update { it.copy(showServerDialog = show) }
-        if (show) {
-            testServerHealth(_uiState.value.serverUrl)
-        }
-    }
-
-    fun testServerHealth(rawUrl: String) {
+    fun testServerHealth(rawUrl: String = _uiState.value.serverUrl) {
         val cleanUrl = WaiterPrefs.normalizeServerUrl(rawUrl)
         viewModelScope.launch {
             _uiState.update { it.copy(checkingHealth = true) }
@@ -192,20 +195,6 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 val offset = info.serverNowMs?.let { it - System.currentTimeMillis() } ?: st.serverClockOffsetMs
                 st.copy(checkingHealth = false, healthInfo = info, serverClockOffsetMs = offset)
             }
-        }
-    }
-
-    fun updateServerUrl(rawUrl: String) {
-        val cleanUrl = WaiterPrefs.normalizeServerUrl(rawUrl)
-        prefs.setServerUrl(cleanUrl)
-        _uiState.update {
-            it.copy(serverUrl = cleanUrl, showServerDialog = false, loginError = null, errorBanner = null)
-        }
-        testServerHealth(cleanUrl)
-        val token = prefs.getToken()
-        if (_uiState.value.user != null && token != null) {
-            socketManager.connect(cleanUrl, token)
-            refreshDashboard(silent = false)
         }
     }
 
@@ -254,12 +243,17 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshDashboard(silent: Boolean) {
         val token = prefs.getToken() ?: return
         val baseUrl = _uiState.value.serverUrl
-        viewModelScope.launch {
+        if (silent && refreshJob?.isActive == true) return
+        if (!silent) {
+            refreshJob?.cancel()
+        }
+        refreshJob = viewModelScope.launch {
             if (!silent) {
                 _uiState.update { it.copy(loadingDashboard = true) }
             }
             try {
                 val res = api.fetchDashboard(baseUrl, token)
+                lastDashboardFetchMs = System.currentTimeMillis()
                 _uiState.update { st ->
                     val offset = res.serverNowMs?.let { it - System.currentTimeMillis() }
                         ?: st.serverClockOffsetMs
@@ -321,21 +315,61 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun scheduleCoalescedDashboardRefresh(delayMs: Long = 300L) {
+        debouncedRefreshJob?.cancel()
+        debouncedRefreshJob = viewModelScope.launch {
+            delay(delayMs)
+            refreshDashboard(silent = true)
+        }
+    }
+
     fun selectAndOpenTable(tableNumber: Int) {
         val token = prefs.getToken() ?: return
         val baseUrl = _uiState.value.serverUrl
-        viewModelScope.launch {
-            _uiState.update { it.copy(loadingMenu = true, errorBanner = null) }
+        val hasWarmMenu = _uiState.value.products.isNotEmpty() &&
+            (System.currentTimeMillis() - lastMenuFetchMs) < 30_000L
+
+        val uiStartNs = System.nanoTime()
+        menuJob?.cancel()
+        if (hasWarmMenu) {
+            // Instant UI tab switch (<5ms) while selecting table + refreshing offers in 1 HTTP call
+            _uiState.update {
+                it.copy(
+                    selectedTableNumber = tableNumber,
+                    activeTab = WaiterTab.CREATE_ORDER,
+                    loadingMenu = false,
+                    errorBanner = null,
+                )
+            }
+            Log.d("WaiterPerf", "UI selectAndOpenTable(warm) in ${"%.2f".format((System.nanoTime() - uiStartNs) / 1e6)}ms")
+        } else {
+            _uiState.update {
+                it.copy(
+                    selectedTableNumber = tableNumber,
+                    activeTab = WaiterTab.CREATE_ORDER,
+                    loadingMenu = true,
+                    errorBanner = null,
+                )
+            }
+        }
+
+        menuJob = viewModelScope.launch {
             try {
-                api.selectTable(baseUrl, token, tableNumber)
-                _uiState.update {
-                    it.copy(
+                val menu = api.selectTableWithMenu(baseUrl, token, tableNumber)
+                lastMenuFetchMs = System.currentTimeMillis()
+                _uiState.update { st ->
+                    val offset = menu.serverNowMs?.let { it - System.currentTimeMillis() }
+                        ?: st.serverClockOffsetMs
+                    st.copy(
+                        loadingMenu = false,
                         selectedTableNumber = tableNumber,
                         activeTab = WaiterTab.CREATE_ORDER,
+                        categories = menu.categories,
+                        products = menu.products,
+                        serverClockOffsetMs = offset,
                     )
                 }
-                refreshDashboard(silent = true)
-                loadTableMenu(tableNumber)
+                scheduleCoalescedDashboardRefresh(delayMs = 250L)
             } catch (e: ApiException) {
                 _uiState.update { it.copy(loadingMenu = false, errorBanner = e.message) }
             }
@@ -345,10 +379,12 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     fun loadTableMenu(tableNumber: Int) {
         val token = prefs.getToken() ?: return
         val baseUrl = _uiState.value.serverUrl
-        viewModelScope.launch {
+        menuJob?.cancel()
+        menuJob = viewModelScope.launch {
             _uiState.update { it.copy(loadingMenu = true, errorBanner = null) }
             try {
                 val menu = api.fetchTableMenuAndOrders(baseUrl, token, tableNumber)
+                lastMenuFetchMs = System.currentTimeMillis()
                 _uiState.update { st ->
                     val offset = menu.serverNowMs?.let { it - System.currentTimeMillis() }
                         ?: st.serverClockOffsetMs
@@ -543,39 +579,109 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun handleSocketSignal(eventName: String, payload: JSONObject?) {
+        val signalStartNs = System.nanoTime()
         val serverNowIso = payload?.optString("serverNow", "")?.takeIf { it.isNotBlank() }
             ?: payload?.optString("emittedAt", "")
-        ServerTimeUtils.parseIsoMs(serverNowIso)?.let { serverMs ->
-            _uiState.update { it.copy(serverClockOffsetMs = serverMs - System.currentTimeMillis()) }
+        val parsedServerNowMs = ServerTimeUtils.parseIsoMs(serverNowIso)
+        if (parsedServerNowMs != null) {
+            _uiState.update { it.copy(serverClockOffsetMs = parsedServerNowMs - System.currentTimeMillis()) }
         }
 
         val orderCode = payload?.optString("orderCode", "")?.takeIf { it.isNotBlank() }
+        val orderId = payload?.optString("orderId", "")?.takeIf { it.isNotBlank() }
         val tblNum = if (payload != null && !payload.isNull("tableNumber")) payload.optInt("tableNumber") else null
 
+        // Optimistically patch in-memory order/item state immediately (<2ms) before debounced server sync
         when (eventName) {
             "waiter:order:confirmed" -> {
+                if (orderId != null) {
+                    _uiState.update { st ->
+                        st.copy(
+                            myOrders = st.myOrders.map { ord ->
+                                if (ord.id == orderId) {
+                                    ord.copy(
+                                        orderStatus = "ACCEPTED",
+                                        acceptedAt = payload.optString("acceptedAt", "").ifBlank { ord.acceptedAt },
+                                        kitchenSentAt = payload.optString("kitchenSentAt", "").ifBlank { ord.kitchenSentAt },
+                                        items = ord.items.map { it.copy(itemStatus = if (it.itemStatus == "PENDING") "CONFIRMED" else it.itemStatus) },
+                                    )
+                                } else ord
+                            }
+                        )
+                    }
+                }
                 playAlert(urgent = false)
                 val msg = "Order ${orderCode ?: ""} confirmed by Admin • Sent to Kitchen"
                 pushLocalAlert("Admin Confirmed", msg, "CONFIRMED", tblNum, orderCode)
             }
             "waiter:order:rejected" -> {
-                playAlert(urgent = true)
                 val reason = payload?.optString("rejectedReason", "").orEmpty()
+                if (orderId != null) {
+                    _uiState.update { st ->
+                        st.copy(
+                            myOrders = st.myOrders.map { ord ->
+                                if (ord.id == orderId) {
+                                    ord.copy(
+                                        orderStatus = "REJECTED",
+                                        rejectedReason = reason,
+                                        items = ord.items.map { it.copy(itemStatus = "CANCELLED") },
+                                    )
+                                } else ord
+                            }
+                        )
+                    }
+                }
+                playAlert(urgent = true)
                 val msg = "Order ${orderCode ?: ""} rejected by Admin${if (reason.isNotBlank()) ": $reason" else ""}"
                 pushLocalAlert("Order Rejected", msg, "REJECTED", tblNum, orderCode)
             }
             "waiter:item:ready" -> {
+                val itemObj = payload?.optJSONObject("item")
+                val itemName = itemObj?.optString("productName", "Dish") ?: "Dish"
+                val readyItemId = itemObj?.optString("itemId", "")?.takeIf { it.isNotBlank() }
+                if (orderId != null && readyItemId != null) {
+                    _uiState.update { st ->
+                        st.copy(
+                            myOrders = st.myOrders.map { ord ->
+                                if (ord.id == orderId) {
+                                    ord.copy(
+                                        items = ord.items.map { it ->
+                                            if (it.itemId == readyItemId) {
+                                                it.copy(
+                                                    itemStatus = "READY",
+                                                    kitchenReadyAt = itemObj.optString("kitchenReadyAt", "").ifBlank { it.kitchenReadyAt },
+                                                )
+                                            } else it
+                                        }
+                                    )
+                                } else ord
+                            }
+                        )
+                    }
+                }
                 playAlert(urgent = true)
-                val itemName = payload?.optJSONObject("item")?.optString("productName", "Dish") ?: "Dish"
                 val tablePrefix = if (tblNum != null) "Table 0$tblNum • " else ""
                 val msg = "$tablePrefix$itemName is READY TO SERVE (${orderCode ?: ""})"
                 pushLocalAlert("Dish Ready", msg, "READY", tblNum, orderCode)
+            }
+            "waiter:order:updated" -> {
+                val nextStatus = payload?.optString("orderStatus", "")?.takeIf { it.isNotBlank() }
+                if (orderId != null && nextStatus != null) {
+                    _uiState.update { st ->
+                        st.copy(
+                            myOrders = st.myOrders.map { ord ->
+                                if (ord.id == orderId) ord.copy(orderStatus = nextStatus) else ord
+                            }
+                        )
+                    }
+                }
             }
             "notification:created" -> {
                 playAlert(urgent = true)
             }
         }
-        refreshDashboard(silent = true)
+        Log.d("WaiterPerf", "UI socket $eventName applied in ${"%.2f".format((System.nanoTime() - signalStartNs) / 1e6)}ms")
+        scheduleCoalescedDashboardRefresh(delayMs = 300L)
     }
 
     private fun pushLocalAlert(title: String, msg: String, type: String, tableNumber: Int?, orderCode: String?) {
@@ -600,28 +706,33 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun playAlert(urgent: Boolean) {
         if (!_uiState.value.soundEnabled) return
-        try {
-            ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90).startTone(
-                if (urgent) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_ACK,
-                300,
-            )
-        } catch (_: Exception) {
-        }
-        try {
-            val ctx = getApplication<Application>()
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90)
+                tg.startTone(
+                    if (urgent) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_ACK,
+                    300,
+                )
+                delay(340L)
+                tg.release()
+            } catch (_: Exception) {
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createOneShot(if (urgent) 260 else 150, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(if (urgent) 260 else 150)
+            try {
+                val ctx = getApplication<Application>()
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createOneShot(if (urgent) 260 else 150, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(if (urgent) 260 else 150)
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
     }
 

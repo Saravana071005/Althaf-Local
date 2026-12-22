@@ -453,6 +453,8 @@ const orderSchema = new mongoose.Schema(
 );
 
 orderSchema.index({ tableNumber: 1, createdAt: -1 });
+orderSchema.index({ tableNumber: 1, sessionClosedAt: 1, orderStatus: 1, createdAt: -1 });
+orderSchema.index({ sessionClosedAt: 1, tableNumber: 1, orderStatus: 1 });
 orderSchema.index({ orderStatus: 1, createdAt: -1 });
 orderSchema.index({ customer: 1, createdAt: -1 });
 orderSchema.index({ assignedWaiter: 1, orderStatus: 1, createdAt: -1 });

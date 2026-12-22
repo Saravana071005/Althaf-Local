@@ -237,6 +237,9 @@ export const env = {
     sanitizeQuotedValue(process.env.MONGODB_DATABASE) ||
     extractDatabaseFromMongoUri(process.env.MONGODB_URI),
   mongodbMaxPoolSize: Math.max(2, Number(process.env.MONGODB_MAX_POOL_SIZE || 20)),
+  redisUrl: sanitizeQuotedValue(process.env.REDIS_URL),
+  redisPrefix: sanitizeQuotedValue(process.env.REDIS_KEY_PREFIX) || 'althaf:',
+  redisConnectTimeoutMs: Math.max(500, Number(process.env.REDIS_CONNECT_TIMEOUT_MS || 2500)),
   jwtSecret: (process.env.JWT_SECRET || 'dev-only-change-jwt-secret-in-production').trim(),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   adminUsername: sanitizeQuotedValue(process.env.ADMIN_USERNAME || process.env.ADMIN_DEFAULT_ID),
@@ -256,6 +259,7 @@ export const env = {
   localBackupsDir:
     (process.env.LOCAL_BACKUPS_DIR || '').trim() ||
     path.resolve(backendRoot, '../backups'),
+  allowDesktopLoopbackCors: process.env.ALLOW_DESKTOP_LOOPBACK_CORS !== 'false',
   allowedOrigins: parseOrigins(),
 };
 
@@ -355,16 +359,35 @@ export function isCloudinaryConfigured() {
 const OWN_VERCEL_PROJECT_ORIGIN_RE =
   /^https:\/\/(althaf-website|altaf-food-court-ordering|altaf-food-court-g5ff)(-[a-z0-9-]+)?\.vercel\.app$/i;
 
+// Packaged Windows Admin Electron EXE serves UI on http://127.0.0.1:<port> (5000 or 5080..5150).
+const ELECTRON_DESKTOP_LOOPBACK_ORIGIN_RE =
+  /^http:\/\/127\.0\.0\.1:(5000|50[89]\d|51[0-4]\d|5150)$/i;
+
+// Custom Electron desktop scheme (if a custom app:// protocol is enabled in future desktop builds).
+const ELECTRON_APP_PROTOCOL_ORIGIN_RE =
+  /^app:\/\/althaf(-food-court)?(-admin)?$/i;
+
 /**
- * Validates HTTP and Socket.IO request origins against configured app URLs,
- * ALTHAF FOOD COURT Vercel preview URLs, and localhost in desktop/dev mode.
+ * Validates HTTP and Socket.IO request origins against:
+ * 1. Empty/missing Origin (native Android Waiter/Chef APKs and non-browser clients; never uses wildcard '*')
+ * 2. Explicitly configured approved HTTPS origins (CUSTOMER sites, optional CLIENT_ADMIN_URL, ALLOWED_ORIGINS)
+ * 3. Packaged Admin Windows Electron EXE renderer origin (http://127.0.0.1:5000/5080-5150 or app://althaf-*)
+ * Explicitly blocks 'Origin: null' and unapproved arbitrary origins.
  */
 export function isOriginAllowed(origin) {
   if (!origin) return true;
   const normalized = String(origin).trim().replace(/\/+$/, '');
   if (!normalized) return true;
+  if (normalized.toLowerCase() === 'null') return false;
+
   if (env.allowedOrigins.includes(normalized)) return true;
   if (OWN_VERCEL_PROJECT_ORIGIN_RE.test(normalized)) return true;
+  if (env.allowDesktopLoopbackCors && ELECTRON_APP_PROTOCOL_ORIGIN_RE.test(normalized)) {
+    return true;
+  }
+  if (env.allowDesktopLoopbackCors && ELECTRON_DESKTOP_LOOPBACK_ORIGIN_RE.test(normalized)) {
+    return true;
+  }
   if (
     (env.desktopMode || env.host === '127.0.0.1' || env.host === 'localhost') &&
     /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)

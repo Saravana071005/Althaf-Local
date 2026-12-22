@@ -18,6 +18,8 @@ import com.althaffoodcourt.chef.network.ApiException
 import com.althaffoodcourt.chef.network.ChefApiClient
 import com.althaffoodcourt.chef.network.ChefSocketManager
 import com.althaffoodcourt.chef.network.KitchenOrderUiBundle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,7 +38,6 @@ data class ChefUiState(
     val serverUrl: String = "",
     val healthInfo: ServerHealthInfo? = null,
     val checkingHealth: Boolean = false,
-    val showServerDialog: Boolean = false,
     val restoringSession: Boolean = true,
     val user: ChefUser? = null,
     val loggingIn: Boolean = false,
@@ -52,7 +53,6 @@ data class ChefUiState(
     val actionBanner: String? = null,
     val soundEnabled: Boolean = true,
     val serverClockOffsetMs: Long = 0L,
-    val localTickMs: Long = System.currentTimeMillis(),
 )
 
 class ChefViewModel(application: Application) : AndroidViewModel(application) {
@@ -60,6 +60,11 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     private val api = ChefApiClient()
     private val knownOrderIds = HashSet<String>()
     private var initialFetchDone = false
+    private var refreshJob: Job? = null
+    private var lastFetchCompletedAtMs = 0L
+
+    private val _tickerFlow = MutableStateFlow(System.currentTimeMillis())
+    val tickerFlow: StateFlow<Long> = _tickerFlow.asStateFlow()
 
     private val _uiState = MutableStateFlow(
         ChefUiState(
@@ -73,7 +78,7 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     private val socketManager = ChefSocketManager(
         onStateChanged = { state, err ->
             _uiState.update { it.copy(socketState = state, socketError = err) }
-            if (state == SocketConnState.CONNECTED) {
+            if (state == SocketConnState.CONNECTED && (System.currentTimeMillis() - lastFetchCompletedAtMs) > 2500L) {
                 refreshKitchenOrders(silent = true)
             }
         },
@@ -94,11 +99,11 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startTimersAndPolling() {
-        // 1-second UI tick for persistent server-synchronized elapsed timers
+        // Dedicated 1s ticker flow so timer leaves update without recomposing the entire dashboard
         viewModelScope.launch {
             while (true) {
                 delay(1000L)
-                _uiState.update { it.copy(localTickMs = System.currentTimeMillis()) }
+                _tickerFlow.value = System.currentTimeMillis()
             }
         }
         // Fallback polling: 4s when Socket.IO disconnected, 15s drift safety reconcile when connected
@@ -164,14 +169,7 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openServerDialog(show: Boolean) {
-        _uiState.update { it.copy(showServerDialog = show) }
-        if (show) {
-            testServerHealth(_uiState.value.serverUrl)
-        }
-    }
-
-    fun testServerHealth(rawUrl: String) {
+    fun testServerHealth(rawUrl: String = _uiState.value.serverUrl) {
         val cleanUrl = ChefPrefs.normalizeServerUrl(rawUrl)
         viewModelScope.launch {
             _uiState.update { it.copy(checkingHealth = true) }
@@ -184,18 +182,6 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
                     serverClockOffsetMs = offset,
                 )
             }
-        }
-    }
-
-    fun updateServerUrl(rawUrl: String) {
-        val cleanUrl = ChefPrefs.normalizeServerUrl(rawUrl)
-        prefs.setServerUrl(cleanUrl)
-        _uiState.update { it.copy(serverUrl = cleanUrl, showServerDialog = false, loginError = null, queueError = null) }
-        testServerHealth(cleanUrl)
-        val token = prefs.getToken()
-        if (_uiState.value.user != null && token != null) {
-            socketManager.connect(cleanUrl, token)
-            refreshKitchenOrders(silent = false)
         }
     }
 
@@ -251,12 +237,17 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshKitchenOrders(silent: Boolean) {
         val token = prefs.getToken() ?: return
         val baseUrl = _uiState.value.serverUrl
-        viewModelScope.launch {
+        if (silent && refreshJob?.isActive == true) return
+        if (!silent) {
+            refreshJob?.cancel()
+        }
+        refreshJob = viewModelScope.launch {
             if (!silent) {
                 _uiState.update { it.copy(loadingOrders = true) }
             }
             try {
                 val result = api.fetchKitchenOrders(baseUrl, token)
+                lastFetchCompletedAtMs = System.currentTimeMillis()
                 val incomingIds = result.orders.map { it.order.id }.toSet()
                 val newArrivals = if (initialFetchDone) {
                     result.orders.filter { it.order.id !in knownOrderIds }
@@ -450,29 +441,31 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun playNewOrderAlert() {
         if (!_uiState.value.soundEnabled) return
-        try {
-            ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85).startTone(
-                ToneGenerator.TONE_PROP_BEEP2,
-                280
-            )
-        } catch (_: Exception) {
-        }
-        try {
-            val ctx = getApplication<Application>()
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val mgr = ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                mgr?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+                tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 280)
+                delay(320L)
+                tg.release()
+            } catch (_: Exception) {
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createOneShot(180, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(180)
+            try {
+                val ctx = getApplication<Application>()
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val mgr = ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                    mgr?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createOneShot(180, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(180)
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
     }
 

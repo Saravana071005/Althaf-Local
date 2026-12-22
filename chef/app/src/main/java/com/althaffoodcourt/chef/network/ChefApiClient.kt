@@ -1,5 +1,6 @@
 package com.althaffoodcourt.chef.network
 
+import android.util.Log
 import com.althaffoodcourt.chef.data.ChefUser
 import com.althaffoodcourt.chef.data.KitchenItem
 import com.althaffoodcourt.chef.data.KitchenOrder
@@ -7,6 +8,7 @@ import com.althaffoodcourt.chef.data.ServerHealthInfo
 import com.althaffoodcourt.chef.data.ServerTimeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,6 +16,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class KitchenOrderUiBundle(
@@ -36,9 +39,11 @@ class ApiException(val code: Int, message: String) : Exception(message)
 class ChefApiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     suspend fun checkHealth(baseUrl: String): ServerHealthInfo = withContext(Dispatchers.IO) {
@@ -188,11 +193,17 @@ class ChefApiClient {
         itemId: String,
         targetStatus: String,
     ): Pair<KitchenOrderUiBundle, Long?> = withContext(Dispatchers.IO) {
+        val cleanOrderId = orderId.trim()
+        val cleanItemId = itemId.trim().takeIf { it.isNotBlank() && it != "null" }
+            ?: throw ApiException(400, "Missing kitchen item identifier.")
+        val encodedOrderId = URLEncoder.encode(cleanOrderId, "UTF-8")
+        val encodedItemId = URLEncoder.encode(cleanItemId, "UTF-8")
         val payload = JSONObject().apply {
             put("status", targetStatus)
+            put("itemId", cleanItemId)
         }
         val req = Request.Builder()
-            .url("$baseUrl/api/orders/$orderId/items/$itemId/kitchen-status")
+            .url("$baseUrl/api/orders/$encodedOrderId/items/$encodedItemId/kitchen-status")
             .header("Authorization", "Bearer $token")
             .patch(payload.toString().toRequestBody(jsonMediaType))
             .build()
@@ -206,9 +217,13 @@ class ChefApiClient {
     }
 
     private fun executeJson(req: Request, baseUrl: String): JSONObject {
+        val startedAt = System.nanoTime()
         try {
             client.newCall(req).execute().use { resp ->
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000.0
                 val rawBody = resp.body?.string().orEmpty()
+                val serverTiming = resp.header("Server-Timing") ?: "-"
+                Log.d("ChefPerf", "${req.method} ${req.url.encodedPath} -> ${resp.code} in ${"%.1f".format(elapsedMs)}ms | server=$serverTiming")
                 val json = try {
                     JSONObject(rawBody.ifBlank { "{}" })
                 } catch (_: Exception) {
@@ -266,9 +281,12 @@ class ChefApiClient {
             val items = ArrayList<KitchenItem>(rawItems.length())
             for (idx in 0 until rawItems.length()) {
                 val it = rawItems.optJSONObject(idx) ?: continue
+                val resolvedItemId = optNullableString(it, "itemId")
+                    ?: optNullableString(it, "_id")
+                    ?: "idx-${it.optInt("itemIndex", idx)}"
                 items.add(
                     KitchenItem(
-                        itemId = it.optString("itemId", "idx-$idx"),
+                        itemId = resolvedItemId,
                         itemIndex = it.optInt("itemIndex", idx),
                         productName = it.optString("productName", "Menu Item"),
                         quantity = it.optInt("quantity", 1).coerceAtLeast(1),

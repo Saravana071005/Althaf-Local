@@ -3,9 +3,14 @@ import { pathToFileURL } from 'node:url';
 import app from './app.js';
 import { closeDatabase, ensureDatabaseReady } from './config/db.js';
 import { env } from './config/env.js';
+import { closeRedis, initRedis } from './config/redis.js';
 import { seedInitialDatabase } from './services/seedService.js';
 import { initOrderChangeStream, stopOrderChangeStream } from './services/orderWatcherService.js';
-import { closeSocketServer, initSocketServer } from './services/socketService.js';
+import {
+  attachSocketRedisAdapter,
+  closeSocketServer,
+  initSocketServer,
+} from './services/socketService.js';
 
 export async function startBackendServer({ port = env.port, host = env.host } = {}) {
   const server = http.createServer(app);
@@ -22,6 +27,13 @@ export async function startBackendServer({ port = env.port, host = env.host } = 
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;
   console.log(`[Server] ALTAF FOOD COURT API running on http://${host}:${actualPort}`);
 
+  // Initialize Redis cache + Socket.IO Redis adapter in background without delaying HTTP readiness
+  initRedis()
+    .then(() => attachSocketRedisAdapter())
+    .catch((err) => {
+      console.warn('[Redis] Startup fallback notice:', err.message);
+    });
+
   ensureDatabaseReady(seedInitialDatabase)
     .then((connected) => {
       if (connected) {
@@ -36,6 +48,7 @@ export async function startBackendServer({ port = env.port, host = env.host } = 
   async function shutdown() {
     await stopOrderChangeStream();
     await closeSocketServer();
+    await closeRedis();
     await new Promise((resolve) => server.close(() => resolve()));
     await closeDatabase();
   }

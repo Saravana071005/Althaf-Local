@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import { cacheInvalidate } from '../config/redis.js';
+import { invalidateCatalogCaches } from '../services/catalogCacheService.js';
 import { AVAILABILITY, AVAILABILITY_LIST } from '../constants/availability.js';
 import { withMongoTransaction } from '../config/db.js';
 import { AvailabilityHistory } from '../models/AvailabilityHistory.js';
@@ -222,6 +224,7 @@ export const createProduct = asyncHandler(async (req, res) => {
   });
 
   emitRealtimeEvent('menu:updated', { action: 'created', product: created });
+  await invalidateCatalogCaches();
   return sendSuccess(res, created, 'Product created.', 201);
 });
 
@@ -374,6 +377,7 @@ export const updateProduct = asyncHandler(async (req, res) => {
   });
 
   emitRealtimeEvent('menu:updated', { action: 'updated', product: enriched });
+  await invalidateCatalogCaches();
   return sendSuccess(res, enriched, 'Product updated across ecosystem.');
 });
 
@@ -430,6 +434,7 @@ export const updateProductAvailability = asyncHandler(async (req, res) => {
   });
 
   emitRealtimeEvent('menu:updated', { action: 'availability_changed', product: enriched });
+  await invalidateCatalogCaches();
   return sendSuccess(res, enriched, `Availability updated to ${availability}.`);
 });
 
@@ -509,6 +514,7 @@ export const updateProductOffer = asyncHandler(async (req, res) => {
   });
 
   emitRealtimeEvent('menu:updated', { action: 'offer_updated', product: enriched });
+  await invalidateCatalogCaches();
   return sendSuccess(
     res,
     enriched,
@@ -554,6 +560,7 @@ export const deleteProduct = asyncHandler(async (req, res) => {
   });
 
   emitRealtimeEvent('menu:updated', { action: 'archived', productId: archivedId });
+  await invalidateCatalogCaches();
   return sendSuccess(
     res,
     { deletedId: archivedId, archived: true },
@@ -780,5 +787,6 @@ export const bulkManageProducts = asyncHandler(async (req, res) => {
   });
 
   emitRealtimeEvent('menu:updated', { action: `bulk_${action}`, affectedCount: result.affectedCount });
+  await invalidateCatalogCaches();
   return sendSuccess(res, result, result.message);
 });

@@ -1,6 +1,10 @@
 import { withMongoTransaction } from '../config/db.js';
 import { Setting } from '../models/Setting.js';
 import { recordAuditLog } from '../services/auditService.js';
+import {
+  getCachedRestaurantSettings,
+  invalidateSettingsCaches,
+} from '../services/catalogCacheService.js';
 import { deleteCloudinaryAsset, uploadImageBuffer } from '../services/cloudinaryService.js';
 import { emitRealtimeEvent } from '../services/socketService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
@@ -32,11 +36,7 @@ function formatSettings(doc) {
 }
 
 export const getSettings = asyncHandler(async (req, res) => {
-  const doc = await Setting.findOneAndUpdate(
-    { key: 'restaurant' },
-    { $setOnInsert: { key: 'restaurant' } },
-    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
-  ).lean();
+  const doc = await getCachedRestaurantSettings();
   return sendSuccess(res, formatSettings(doc));
 });
 
@@ -145,5 +145,6 @@ export const updateSettings = asyncHandler(async (req, res) => {
   });
 
   emitRealtimeEvent('settings:updated', { settings: savedDto });
+  await invalidateSettingsCaches();
   return sendSuccess(res, savedDto, 'Settings saved.');
 });

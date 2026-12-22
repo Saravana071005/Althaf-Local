@@ -1,9 +1,13 @@
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { env } from '../config/env.js';
+import { cacheGetJson, cacheSetJson } from '../config/redis.js';
+import { measureDbCall } from './perfMiddleware.js';
 import { User } from '../models/User.js';
 import { sendError } from '../utils/apiResponse.js';
 import { normalizeUserRole } from '../utils/userRoles.js';
+
+const USER_AUTH_CACHE_TTL_SEC = 45;
 
 export async function requireAuth(req, res, next) {
   try {
@@ -19,24 +23,37 @@ export async function requireAuth(req, res, next) {
       return sendError(res, 'Invalid or expired authentication session.', 401);
     }
 
-    const user = await User.findById(userId)
-      .select('_id adminId name role isActive')
-      .lean();
-    if (!user) {
-      return sendError(res, 'Authenticated account no longer exists.', 401);
+    const cacheKey = `user:auth:${userId}`;
+    let cachedUser = await cacheGetJson(cacheKey);
+    if (!cachedUser) {
+      const user = await measureDbCall(() =>
+        User.findById(userId).select('_id adminId name role isActive').lean()
+      );
+      if (!user) {
+        return sendError(res, 'Authenticated account no longer exists.', 401);
+      }
+      cachedUser = {
+        _id: String(user._id),
+        adminId: user.adminId,
+        name: user.name,
+        role: normalizeUserRole(user.role),
+        isActive: user.isActive !== false,
+      };
+      await cacheSetJson(cacheKey, cachedUser, USER_AUTH_CACHE_TTL_SEC);
     }
-    if (user.isActive === false) {
+
+    if (cachedUser.isActive === false) {
       return sendError(res, 'This account has been deactivated by the owner.', 403);
     }
 
-    const normalizedRole = normalizeUserRole(user.role);
+    const normalizedRole = normalizeUserRole(cachedUser.role);
     req.user = {
-      id: String(user._id),
-      _id: String(user._id),
-      adminId: user.adminId,
-      name: user.name,
+      id: String(cachedUser._id),
+      _id: String(cachedUser._id),
+      adminId: cachedUser.adminId,
+      name: cachedUser.name,
       role: normalizedRole,
-      isActive: user.isActive !== false,
+      isActive: cachedUser.isActive !== false,
     };
     return next();
   } catch (err) {

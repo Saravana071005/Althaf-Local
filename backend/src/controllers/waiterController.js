@@ -11,7 +11,9 @@ import { Category } from '../models/Category.js';
 import { Order } from '../models/Order.js';
 import { Product } from '../models/Product.js';
 import { Table } from '../models/Table.js';
+import { measureDbCall } from '../middleware/perfMiddleware.js';
 import { recordAuditLog } from '../services/auditService.js';
+import { getCachedWaiterMenu } from '../services/catalogCacheService.js';
 import { releaseCouponUsageForOrderInTx } from '../services/couponService.js';
 import { recalculateCustomerTotals } from '../services/customerService.js';
 import {
@@ -23,6 +25,7 @@ import {
   listScopedNotifications,
   resolveItemDelayNotifications,
   resolvePaymentPendingNotifications,
+  scheduleBackgroundDelaySweep,
 } from '../services/notificationService.js';
 import { emitRealtimeEvent, emitRoleEvent, emitWaiterEvent } from '../services/socketService.js';
 import {
@@ -101,6 +104,11 @@ export const scanWaiterTableQr = asyncHandler(async (req, res) => {
 
 export const selectWaiterTable = asyncHandler(async (req, res) => {
   const tableNumber = Number(req.params.tableNumber);
+  const includeMenu =
+    String(req.query?.includeMenu || '') === '1' ||
+    String(req.query?.includeMenu || '').toLowerCase() === 'true' ||
+    Boolean(req.body?.includeMenu);
+
   const access = await ensureWaiterTableDailyAccess({
     waiterUser: req.user,
     tableNumber,
@@ -110,12 +118,68 @@ export const selectWaiterTable = asyncHandler(async (req, res) => {
   emitRealtimeEvent('table:updated', { tableNumber });
   emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', { tableNumber });
 
+  if (!includeMenu) {
+    return sendSuccess(
+      res,
+      {
+        tableNumber,
+        businessDate: access.businessDate,
+        newlyClaimed: Boolean(access.newlyClaimed),
+        serverNow: new Date().toISOString(),
+      },
+      `Table 0${tableNumber} selected cleanly.`
+    );
+  }
+
+  const [menu, activeRawOrders] = await Promise.all([
+    getCachedWaiterMenu(),
+    measureDbCall(() =>
+      Order.find({
+        tableNumber,
+        sessionClosedAt: null,
+        orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
+        $or: [
+          { orderStatus: { $ne: ORDER_STATUS.SERVED } },
+          { paymentStatus: PAYMENT_STATUS.PENDING },
+        ],
+      })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(20)
+        .lean()
+    ),
+  ]);
+
+  const activeOrders = activeRawOrders.map(sanitizeOrderForWaiter);
+  const tableDoc = access.tableDoc;
+
   return sendSuccess(
     res,
     {
       tableNumber,
       businessDate: access.businessDate,
+      timezone: access.timezone,
       newlyClaimed: Boolean(access.newlyClaimed),
+      table: {
+        _id: String(tableDoc._id),
+        tableNumber,
+        capacity: Number(tableDoc.capacity || 4),
+        occupancyStatus: tableDoc.occupancyStatus,
+        engagementStatus: tableDoc.engagementStatus,
+        assignedWaiter: tableDoc.assignedWaiter
+          ? {
+              _id: String(tableDoc.assignedWaiter),
+              waiterId: tableDoc.assignedWaiterId || '',
+              name: tableDoc.assignedWaiterName || '',
+            }
+          : null,
+        waiterScannedAt: tableDoc.waiterScannedAt || null,
+        engagedAt: tableDoc.engagedAt || null,
+        activeOrders,
+      },
+      activeOrders,
+      recentOrders: activeOrders.slice(0, 15),
+      categories: menu.categories,
+      products: menu.products,
       serverNow: new Date().toISOString(),
     },
     `Table 0${tableNumber} selected cleanly.`
@@ -123,7 +187,7 @@ export const selectWaiterTable = asyncHandler(async (req, res) => {
 });
 
 export const listWaiterTables = asyncHandler(async (req, res) => {
-  await evaluateDelayAndPaymentNotifications().catch(() => {});
+  scheduleBackgroundDelaySweep();
   const isAdmin = req.user.role === 'ADMIN';
   const myOrderFilter = isAdmin
     ? { submittedByRole: 'WAITER', createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } }
@@ -146,15 +210,26 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
     isAdmin ? Promise.resolve(new Set([1, 2, 3, 4, 5, 6])) : listAuthorizedTablesTodayMap(req.user.id),
     buildMonitoringPayload({
       includeWaiters: false,
+      includeQrTokens: false,
       waiterUserId: null,
     }),
-    Order.countDocuments({
-      orderStatus: { $in: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] },
-    }),
+    measureDbCall(() =>
+      Order.countDocuments({
+        orderStatus: { $in: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] },
+      })
+    ),
     listScopedNotifications({ user: req.user, includeResolved: false, runSweep: false }).catch(
       () => []
     ),
-    Order.find(myOrderFilter).sort({ createdAt: -1, _id: -1 }).limit(40).lean(),
+    measureDbCall(() =>
+      Order.find(myOrderFilter)
+        .select(
+          '_id orderCode orderType orderStatus paymentStatus paymentMethod tableNumber tableSessionId items subtotal discountAmount totalAmount assignedWaiter assignedWaiterId assignedWaiterName customerName customerMobile submittedByRole submittedAt adminReceivedAt acceptedAt kitchenSentAt chefReceivedAt preparingAt readyAt servedAt sessionClosedAt createdAt updatedAt'
+        )
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(40)
+        .lean()
+    ),
   ]);
 
   const tables = payload.tables.map((tbl) => {
@@ -209,7 +284,7 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
 });
 
 export const getWaiterTableDetails = asyncHandler(async (req, res) => {
-  await evaluateDelayAndPaymentNotifications().catch(() => {});
+  scheduleBackgroundDelaySweep();
   const tableNumber = Number(req.params.tableNumber);
   const directSelectFlag =
     String(req.query?.directSelect || '') === '1' ||
@@ -220,82 +295,60 @@ export const getWaiterTableDetails = asyncHandler(async (req, res) => {
     allowUnassignedClaim: directSelectFlag,
   });
   const tableDoc = access.tableDoc;
-  const isAdmin = req.user.role === 'ADMIN';
 
-  const [monitoring, categories, products, tableOrders] = await Promise.all([
-    buildMonitoringPayload({ waiterUserId: isAdmin ? null : req.user.id }),
-    Category.find({ isActive: true }).sort({ sortOrder: 1, name: 1 }).lean(),
-    Product.find({ isVisible: { $ne: false }, isDeleted: { $ne: true } })
-      .populate('categoryId', 'name slug sortOrder')
-      .sort({ displayOrder: 1, productName: 1 })
-      .lean(),
-    Order.find({ tableNumber })
-      .sort({ createdAt: -1, _id: -1 })
-      .limit(30)
-      .lean(),
+  const [menu, activeRawOrders] = await Promise.all([
+    getCachedWaiterMenu(),
+    measureDbCall(() =>
+      Order.find({
+        tableNumber,
+        sessionClosedAt: null,
+        orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
+        $or: [
+          { orderStatus: { $ne: ORDER_STATUS.SERVED } },
+          { paymentStatus: PAYMENT_STATUS.PENDING },
+        ],
+      })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(20)
+        .lean()
+    ),
   ]);
 
-  const monitoredTable =
-    monitoring.tables.find((t) => Number(t.tableNumber) === tableNumber) || null;
-
-  const activeOrders = tableOrders
-    .filter(
-      (o) =>
-        !o.sessionClosedAt &&
-        o.orderStatus !== ORDER_STATUS.CANCELLED &&
-        o.orderStatus !== ORDER_STATUS.REJECTED &&
-        (o.orderStatus !== ORDER_STATUS.SERVED || o.paymentStatus === PAYMENT_STATUS.PENDING)
-    )
-    .map(sanitizeOrderForWaiter);
-
-  const recentOrders = tableOrders.slice(0, 15).map(sanitizeOrderForWaiter);
-
-  const enrichedProducts = products.map((p) => {
-    const offer = evaluateProductOffer(p);
-    return {
-      ...p,
-      _id: String(p._id),
-      categoryId: p.categoryId
-        ? {
-            _id: String(p.categoryId._id || p.categoryId),
-            name: p.categoryId.name || '',
-            slug: p.categoryId.slug || '',
-          }
-        : null,
-      effectivePrice: offer.effectivePrice,
-      hasActiveOffer: offer.hasActiveOffer,
-      offerSavings: offer.offerSavings,
-      availabilityStatus: p.availability || 'AVAILABLE',
-    };
-  });
+  const activeOrders = activeRawOrders.map(sanitizeOrderForWaiter);
+  const recentOrders = activeOrders.slice(0, 15);
+  const totalActiveAmount = activeOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+  const pendingPaymentAmount = activeOrders
+    .filter((o) => o.paymentStatus === PAYMENT_STATUS.PENDING)
+    .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
 
   return sendSuccess(res, {
     businessDate: access.businessDate,
     timezone: access.timezone,
-    table: monitoredTable
-      ? {
-          ...monitoredTable,
-          activeOrders,
-        }
-      : {
-          _id: String(tableDoc._id),
-          tableNumber,
-          capacity: tableDoc.capacity,
-          occupancyStatus: tableDoc.occupancyStatus,
-          engagementStatus: tableDoc.engagementStatus,
-          assignedWaiter: {
+    table: {
+      _id: String(tableDoc._id),
+      tableNumber,
+      capacity: Number(tableDoc.capacity || 4),
+      occupancyStatus:
+        activeOrders.length > 0 ? 'HAS_ACTIVE_ORDER' : tableDoc.occupancyStatus,
+      engagementStatus: tableDoc.engagementStatus,
+      assignedWaiter: tableDoc.assignedWaiter
+        ? {
             _id: String(tableDoc.assignedWaiter),
-            waiterId: tableDoc.assignedWaiterId,
-            name: tableDoc.assignedWaiterName,
-          },
-          waiterScannedAt: tableDoc.waiterScannedAt,
-          engagedAt: tableDoc.engagedAt,
-          activeOrders,
-        },
+            waiterId: tableDoc.assignedWaiterId || '',
+            name: tableDoc.assignedWaiterName || '',
+          }
+        : null,
+      waiterScannedAt: tableDoc.waiterScannedAt || null,
+      engagedAt: tableDoc.engagedAt || null,
+      orderCount: activeOrders.length,
+      totalActiveAmount,
+      pendingPaymentAmount,
+      activeOrders,
+    },
     activeOrders,
     recentOrders,
-    categories,
-    products: enrichedProducts,
+    categories: menu.categories,
+    products: menu.products,
     serverNow: new Date().toISOString(),
   });
 });

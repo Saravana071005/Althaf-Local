@@ -1,3 +1,5 @@
+import { cacheGetJson, cacheSetJson } from '../config/redis.js';
+import { measureDbCall } from '../middleware/perfMiddleware.js';
 import { AVAILABILITY } from '../constants/availability.js';
 import { Category } from '../models/Category.js';
 import { Product } from '../models/Product.js';
@@ -59,19 +61,27 @@ function toPublicRestaurant(settingDoc, now) {
 }
 
 export const getPublicAvailability = asyncHandler(async (req, res) => {
-  const [catDocs, prodDocs, settingDoc] = await Promise.all([
-    Category.find({ isActive: true })
-      .select('_id name slug sortOrder')
-      .sort({ sortOrder: 1, name: 1 })
-      .lean(),
-    Product.find({ isVisible: true, isDeleted: { $ne: true } })
-      .select('_id productId productName description categoryId price offer availability isVeg imageUrl displayOrder updatedAt')
-      .sort({ displayOrder: 1, createdAt: -1 })
-      .lean(),
-    Setting.findOne({ key: 'restaurant' })
-      .select('restaurantName tagline address phone openingHours')
-      .lean(),
-  ]);
+  let rawBundle = await cacheGetJson('catalog:public:availability');
+  if (!rawBundle) {
+    const [catDocs, prodDocs, settingDoc] = await measureDbCall(() =>
+      Promise.all([
+        Category.find({ isActive: true })
+          .select('_id name slug sortOrder')
+          .sort({ sortOrder: 1, name: 1 })
+          .lean(),
+        Product.find({ isVisible: true, isDeleted: { $ne: true } })
+          .select('_id productId productName description categoryId price offer availability isVeg imageUrl displayOrder updatedAt')
+          .sort({ displayOrder: 1, createdAt: -1 })
+          .lean(),
+        Setting.findOne({ key: 'restaurant' })
+          .select('restaurantName tagline address phone openingHours')
+          .lean(),
+      ])
+    );
+    rawBundle = { catDocs, prodDocs, settingDoc };
+    await cacheSetJson('catalog:public:availability', rawBundle, 45);
+  }
+  const { catDocs, prodDocs, settingDoc } = rawBundle;
 
   const now = new Date();
   const categories = catDocs.map(toPublicCategory);

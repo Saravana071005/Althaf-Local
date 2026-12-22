@@ -94,28 +94,29 @@ export const ENV_AVAILABILITY_APP_URL = normalizeBaseUrl(import.meta.env.VITE_AV
 
 const CUSTOM_API_STORAGE_KEY = 'altaf_admin_custom_api_url';
 
-function readStoredCustomApiUrl() {
+export const DEFAULT_RENDER_API_URL = 'https://althaf-local-backend.onrender.com';
+
+function clearLegacyCustomApiUrl() {
   try {
-    const raw = window.localStorage.getItem(CUSTOM_API_STORAGE_KEY) || '';
-    const clean = normalizeBaseUrl(raw);
-    return isValidHttpUrl(clean) ? clean : '';
+    window.localStorage.removeItem(CUSTOM_API_STORAGE_KEY);
   } catch {
-    return '';
+    // ignore storage errors
   }
 }
 
-export const DEFAULT_RENDER_API_URL = 'https://altaf-food-court-backend.onrender.com';
-
 export function getApiBaseUrl() {
-  const stored = typeof window !== 'undefined' ? readStoredCustomApiUrl() : '';
+  if (typeof window !== 'undefined') {
+    clearLegacyCustomApiUrl();
+  }
   const desktopApi =
-    typeof window !== 'undefined' ? normalizeBaseUrl(window.__ALTAF_DESKTOP__?.apiBaseUrl) : '';
+    typeof window !== 'undefined' &&
+    window.__ALTAF_DESKTOP__?.mode === 'remote' &&
+    isValidHttpUrl(window.__ALTAF_DESKTOP__?.apiBaseUrl)
+      ? normalizeBaseUrl(window.__ALTAF_DESKTOP__.apiBaseUrl)
+      : '';
   const envApi = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL);
-  const originFallback =
-    IS_DESKTOP_SHELL && typeof window !== 'undefined' ? normalizeBaseUrl(window.location.origin) : '';
-  const fallbackUrl = IS_DEV ? 'http://localhost:5000' : DEFAULT_RENDER_API_URL;
 
-  return (stored || desktopApi || envApi || originFallback || fallbackUrl).replace(/\/+$/, '');
+  return (desktopApi || envApi || DEFAULT_RENDER_API_URL).replace(/\/+$/, '');
 }
 
 export let API_BASE_URL = getApiBaseUrl();

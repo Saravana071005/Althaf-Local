@@ -1,7 +1,7 @@
 import { ensureDatabaseReady, getDatabaseHealth } from '../config/db.js';
 import { env, isCloudinaryConfigured, isJwtSecretConfigured } from '../config/env.js';
+import { getRedisHealth } from '../config/redis.js';
 import { seedInitialDatabase } from '../services/seedService.js';
-import { sendSuccess } from '../utils/apiResponse.js';
 
 export async function getHealth(req, res) {
   try {
@@ -11,18 +11,18 @@ export async function getHealth(req, res) {
   }
 
   const db = getDatabaseHealth();
-  const strict =
-    req.query?.strict === '1' ||
-    req.query?.strict === 'true' ||
-    req.baseUrl === '/healthz';
+  const redis = await getRedisHealth();
+  const statusCode = db.connected ? 200 : 503;
 
-  const statusCode = strict && !db.connected ? 503 : 200;
-
-  return sendSuccess(
-    res,
-    {
+  return res.status(statusCode).json({
+    ok: db.connected,
+    message: db.connected
+      ? 'Backend & MongoDB Atlas database healthy.'
+      : db.error || 'Backend running; MongoDB Atlas database not connected.',
+    data: {
       service: 'altaf-food-court-backend',
-      status: db.connected ? 'healthy' : 'degraded',
+      serverStatus: 'running',
+      status: db.connected ? 'healthy' : 'disconnected',
       runtime: env.desktopMode
         ? 'electron-desktop'
         : env.isRender
@@ -30,9 +30,14 @@ export async function getHealth(req, res) {
           : process.env.VERCEL
             ? 'vercel-serverless'
             : 'node-server',
-      realtimeMode: process.env.VERCEL ? 'http-polling' : 'socket.io',
+      realtimeMode: process.env.VERCEL
+        ? 'http-polling'
+        : redis.connected
+          ? 'socket.io+redis'
+          : 'socket.io',
       primaryDatabase: 'mongodb-atlas',
       dbConnected: db.connected,
+      dbStatus: db.connected ? 'connected' : db.errorCategory || db.state || 'disconnected',
       dbState: db.state,
       dbConfigured: db.configured,
       dbHost: db.host,
@@ -41,6 +46,14 @@ export async function getHealth(req, res) {
       dbTransactionsSupported: db.transactionsSupported,
       dbErrorCategory: db.errorCategory,
       dbError: db.error,
+      redisConfigured: redis.configured,
+      redisConnected: redis.connected,
+      redisStatus: redis.status,
+      redisMode: redis.mode,
+      redisTarget: redis.target,
+      redisLatencyMs: redis.latencyMs,
+      redisError: redis.error,
+      cacheL1Entries: redis.l1Entries,
       envDiagnostics: db.envDiagnostics,
       cloudinaryConfigured: isCloudinaryConfigured(),
       jwtConfigured: isJwtSecretConfigured(),
@@ -49,9 +62,5 @@ export async function getHealth(req, res) {
       timestamp: new Date().toISOString(),
       serverNow: new Date().toISOString(),
     },
-    db.connected
-      ? 'Backend & MongoDB Atlas database healthy.'
-      : db.error || 'Backend running; MongoDB Atlas database not connected.',
-    statusCode
-  );
+  });
 }

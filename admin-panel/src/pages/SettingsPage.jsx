@@ -49,14 +49,8 @@ export default function SettingsPage() {
     deleteWaiterAccount,
     changeOwnPassword,
     currentApiUrl,
-    switchBackendUrl,
-    testBackendUrl,
     showToast,
   } = useAdmin();
-
-  const [remoteUrlDraft, setRemoteUrlDraft] = useState(() => currentApiUrl || '');
-  const [testingRemote, setTestingRemote] = useState(false);
-  const [remoteStatusMsg, setRemoteStatusMsg] = useState('');
 
   const [newChef, setNewChef] = useState({ chefId: '', name: '', password: '' });
   const [creatingChef, setCreatingChef] = useState(false);
@@ -216,10 +210,10 @@ export default function SettingsPage() {
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
           <div>
             <strong style={{ color: 'var(--color-burgundy-dark)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Server size={17} /> Centralized Backend, MongoDB Atlas &amp; Cloudinary Health
+              <Server size={17} /> Centralized Render Backend &amp; MongoDB Atlas Health
             </strong>
             <div style={{ fontSize: '0.82rem', color: 'var(--color-muted)', marginTop: 3 }}>
-              Backend API: <code>{currentApiUrl || API_BASE_URL}</code> • Runtime: <code>{health?.runtime || 'local'}</code> • Shared MongoDB Database:{' '}
+              Backend API: <code>{currentApiUrl || API_BASE_URL}</code> • Runtime: <code>{health?.runtime || 'render-cloud'}</code> • Shared MongoDB Database:{' '}
               <code>{health?.dbName || 'altaf_food_court'}</code>
               {health?.dbPoolMaxSize ? ` • Pool: ${health.dbPoolMaxSize}` : ''}
             </div>
@@ -255,59 +249,6 @@ export default function SettingsPage() {
               <DatabaseBackup size={13} /> {backingUpMongo ? 'Backing up...' : 'Create Backup Snapshot'}
             </button>
           </div>
-        </div>
-
-        <div style={{ borderTop: '1px dashed var(--border-default)', paddingTop: '0.75rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
-          <input
-            type="url"
-            className="input-field"
-            style={{ flex: '1 1 280px' }}
-            value={remoteUrlDraft}
-            onChange={(e) => setRemoteUrlDraft(e.target.value)}
-            placeholder="https://altaf-food-court-backend.onrender.com (leave empty for local fallback)"
-          />
-          <button
-            type="button"
-            className="btn btn-outline btn-sm"
-            disabled={testingRemote}
-            onClick={async () => {
-              setTestingRemote(true);
-              setRemoteStatusMsg('');
-              try {
-                const info = await testBackendUrl(remoteUrlDraft);
-                setRemoteStatusMsg(
-                  info?.dbConnected
-                    ? `Reachable • ${info.runtime || 'backend'} • DB Connected (${info.dbName})`
-                    : `Connected but DB status: ${info?.status || 'degraded'}`
-                );
-              } catch (err) {
-                setRemoteStatusMsg(`Test failed: ${err.message}`);
-              } finally {
-                setTestingRemote(false);
-              }
-            }}
-          >
-            {testingRemote ? 'Testing...' : 'Test Render URL'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={async () => {
-              try {
-                await switchBackendUrl(remoteUrlDraft);
-                setRemoteStatusMsg('Saved backend URL cleanly.');
-              } catch (err) {
-                showToast(err.message || 'Invalid server URL.', 'error');
-              }
-            }}
-          >
-            Save &amp; Connect
-          </button>
-          {remoteStatusMsg ? (
-            <div style={{ width: '100%', fontSize: '0.78rem', fontWeight: 600, color: 'var(--brand-navy)' }}>
-              {remoteStatusMsg}
-            </div>
-          ) : null}
         </div>
       </section>
 

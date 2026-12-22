@@ -61,10 +61,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -124,17 +126,6 @@ fun ChefRootScreen(
     } else {
         ChefDashboardScreen(state = state, vm = vm)
     }
-
-    if (state.showServerDialog) {
-        ServerConfigModal(
-            currentUrl = state.serverUrl,
-            health = state.healthInfo,
-            checking = state.checkingHealth,
-            onTest = { vm.testServerHealth(it) },
-            onSave = { vm.updateServerUrl(it) },
-            onDismiss = { vm.openServerDialog(false) },
-        )
-    }
 }
 
 @Composable
@@ -172,21 +163,25 @@ fun ChefLoginScreen(
                         color = AlthafColors.NavySecondary,
                         shape = RoundedCornerShape(20.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                        modifier = Modifier.clickable { vm.openServerDialog(true) },
+                        modifier = Modifier.clickable { vm.testServerHealth() },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Server Settings",
+                                imageVector = if (state.healthInfo?.ok == true) Icons.Default.Wifi else Icons.Default.WifiOff,
+                                contentDescription = "Render Server Status",
                                 tint = AlthafColors.Silver,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = state.serverUrl.removePrefix("http://").removePrefix("https://"),
+                                text = when {
+                                    state.checkingHealth -> "Checking Render..."
+                                    state.healthInfo?.ok == true -> "Render Online"
+                                    else -> "Render Offline • Retry"
+                                },
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -345,7 +340,7 @@ fun ChefLoginScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { vm.openServerDialog(true) },
+                        .clickable { vm.testServerHealth() },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -360,9 +355,9 @@ fun ChefLoginScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = if (info.ok) {
-                                "Connected to LAN Server (${info.latencyMs}ms) • Tap to configure"
+                                "Connected to Centralized Render Backend (${info.latencyMs}ms)"
                             } else {
-                                "${info.message} • Tap to configure LAN IP"
+                                "${info.message} • Tap to retry"
                             },
                             color = if (info.ok) AlthafColors.Emerald else AlthafColors.Amber,
                             fontSize = 12.sp,
@@ -380,7 +375,6 @@ fun ChefDashboardScreen(
     state: ChefUiState,
     vm: ChefViewModel,
 ) {
-    val effectiveServerNowMs = state.localTickMs + state.serverClockOffsetMs
     val totalPendingDishes = state.orders.sumOf { b ->
         b.items.count { it.itemStatus == "PENDING" || it.itemStatus == "PREPARING" }
     }
@@ -458,13 +452,6 @@ fun ChefDashboardScreen(
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
                                     contentDescription = "Refresh Queue",
-                                    tint = Color.White,
-                                )
-                            }
-                            IconButton(onClick = { vm.openServerDialog(true) }) {
-                                Icon(
-                                    imageVector = Icons.Default.Settings,
-                                    contentDescription = "LAN Server",
                                     tint = Color.White,
                                 )
                             }
@@ -650,7 +637,8 @@ fun ChefDashboardScreen(
                     items(filteredOrders, key = { it.order.id }) { bundle ->
                         KitchenOrderCard(
                             bundle = bundle,
-                            effectiveServerNowMs = effectiveServerNowMs,
+                            tickerFlow = vm.tickerFlow,
+                            serverClockOffsetMs = state.serverClockOffsetMs,
                             inFlightKeys = state.inFlightItemKeys,
                             onStartPrep = { itemId, itemName ->
                                 vm.startItemPrep(bundle.order.id, itemId, itemName)
@@ -718,7 +706,8 @@ private fun KitchenKpiCard(
 @Composable
 private fun KitchenOrderCard(
     bundle: KitchenOrderUiBundle,
-    effectiveServerNowMs: Long,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
     inFlightKeys: Set<String>,
     onStartPrep: (String, String) -> Unit,
     onMarkReady: (String, String) -> Unit,
@@ -727,17 +716,21 @@ private fun KitchenOrderCard(
     // Kitchen start reference: Admin Confirmation timestamp (acceptedAt / kitchenSentAt), persisted on MongoDB Atlas
     val kitchenStartIso = order.acceptedAt ?: order.kitchenSentAt ?: order.chefReceivedAt ?: order.createdAt
     val allItemsDone = bundle.items.all { it.itemStatus == "READY" || it.itemStatus == "SERVED" }
-    val kitchenElapsedMs = ServerTimeUtils.elapsedBetween(
-        startIso = kitchenStartIso,
-        endIso = if (allItemsDone) order.readyAt else null,
-        effectiveServerNowMs = effectiveServerNowMs,
-    )
-    val intakeDelayMs = ServerTimeUtils.elapsedBetween(
-        startIso = order.acceptedAt ?: order.kitchenSentAt,
-        endIso = order.chefReceivedAt,
-        effectiveServerNowMs = effectiveServerNowMs,
-    )
-    val isOver8Min = (kitchenElapsedMs ?: 0L) >= 8 * 60 * 1000L && !allItemsDone
+    val intakeDelayMs = remember(order.acceptedAt, order.kitchenSentAt, order.chefReceivedAt, serverClockOffsetMs) {
+        ServerTimeUtils.elapsedBetween(
+            startIso = order.acceptedAt ?: order.kitchenSentAt,
+            endIso = order.chefReceivedAt,
+            effectiveServerNowMs = System.currentTimeMillis() + serverClockOffsetMs,
+        )
+    }
+    val isOver8Min = remember(kitchenStartIso, allItemsDone, order.readyAt, serverClockOffsetMs) {
+        val ms = ServerTimeUtils.elapsedBetween(
+            startIso = kitchenStartIso,
+            endIso = if (allItemsDone) order.readyAt else null,
+            effectiveServerNowMs = System.currentTimeMillis() + serverClockOffsetMs,
+        )
+        (ms ?: 0L) >= 8 * 60 * 1000L && !allItemsDone
+    }
 
     val waiterLabel = buildString {
         if (order.assignedWaiterName.isNotBlank()) {
@@ -816,9 +809,17 @@ private fun KitchenOrderCard(
                     }
                 }
 
-                // Live Server Kitchen Prep Timer (persists across kill/restart/lock)
+                // Live Server Kitchen Prep Timer (isolated recomposition via tickerFlow)
+                val tickMs by tickerFlow.collectAsState()
+                val liveNowMs = tickMs + serverClockOffsetMs
+                val kitchenElapsedMs = ServerTimeUtils.elapsedBetween(
+                    startIso = kitchenStartIso,
+                    endIso = if (allItemsDone) order.readyAt else null,
+                    effectiveServerNowMs = liveNowMs,
+                )
+                val timerOver8Min = (kitchenElapsedMs ?: 0L) >= 8 * 60 * 1000L && !allItemsDone
                 Surface(
-                    color = if (isOver8Min) AlthafColors.Crimson else AlthafColors.NavySecondary,
+                    color = if (timerOver8Min) AlthafColors.Crimson else AlthafColors.NavySecondary,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                 ) {
@@ -878,15 +879,11 @@ private fun KitchenOrderCard(
             ) {
                 bundle.items.forEach { item ->
                     val lockKey = "${order.id}::${item.itemId}"
-                    val itemElapsedMs = ServerTimeUtils.elapsedBetween(
-                        startIso = kitchenStartIso,
-                        endIso = item.kitchenReadyAt,
-                        effectiveServerNowMs = effectiveServerNowMs,
-                    )
                     KitchenDishRow(
                         item = item,
-                        itemElapsedMs = itemElapsedMs,
-                        effectiveServerNowMs = effectiveServerNowMs,
+                        kitchenStartIso = kitchenStartIso,
+                        tickerFlow = tickerFlow,
+                        serverClockOffsetMs = serverClockOffsetMs,
                         isSubmitting = lockKey in inFlightKeys,
                         onStartPrep = { onStartPrep(item.itemId, item.productName) },
                         onMarkReady = { onMarkReady(item.itemId, item.productName) },
@@ -900,8 +897,9 @@ private fun KitchenOrderCard(
 @Composable
 private fun KitchenDishRow(
     item: KitchenItem,
-    itemElapsedMs: Long?,
-    effectiveServerNowMs: Long,
+    kitchenStartIso: String?,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
     isSubmitting: Boolean,
     onStartPrep: () -> Unit,
     onMarkReady: () -> Unit,
@@ -910,9 +908,6 @@ private fun KitchenDishRow(
     val isServed = item.itemStatus == "SERVED"
     val isCancelled = item.itemStatus == "CANCELLED"
     val isPreparing = item.itemStatus == "PREPARING"
-    val prepElapsedMs = if (isPreparing && item.preparingAt != null) {
-        ServerTimeUtils.elapsedBetween(item.preparingAt, null, effectiveServerNowMs)
-    } else null
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -962,6 +957,16 @@ private fun KitchenDishRow(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val tickMs by tickerFlow.collectAsState()
+                    val effectiveNowMs = tickMs + serverClockOffsetMs
+                    val itemElapsedMs = ServerTimeUtils.elapsedBetween(
+                        startIso = kitchenStartIso,
+                        endIso = item.kitchenReadyAt,
+                        effectiveServerNowMs = effectiveNowMs,
+                    )
+                    val prepElapsedMs = if (isPreparing && item.preparingAt != null) {
+                        ServerTimeUtils.elapsedBetween(item.preparingAt, null, effectiveNowMs)
+                    } else null
                     Text(
                         text = when {
                             isReady || isServed ->
@@ -1075,83 +1080,4 @@ private fun KitchenDishRow(
             }
         }
     }
-}
-
-@Composable
-fun ServerConfigModal(
-    currentUrl: String,
-    health: ServerHealthInfo?,
-    checking: Boolean,
-    onTest: (String) -> Unit,
-    onSave: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var draftUrl by remember(currentUrl) { mutableStateOf(currentUrl) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Centralized Backend Settings", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Connect this Chef app to your centralized Render HTTPS Backend URL or local PC server.",
-                    fontSize = 12.sp,
-                    color = AlthafColors.TextSecondary,
-                )
-                OutlinedTextField(
-                    value = draftUrl,
-                    onValueChange = { draftUrl = it },
-                    label = { Text("Backend Base URL (https://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { draftUrl = BuildConfig.DEFAULT_SERVER_URL },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Render Default", fontSize = 11.sp)
-                    }
-                    OutlinedButton(
-                        onClick = { draftUrl = "http://10.0.2.2:5000" },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Emulator Test", fontSize = 11.sp)
-                    }
-                }
-                OutlinedButton(
-                    onClick = { onTest(draftUrl) },
-                    enabled = !checking,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (checking) "Checking..." else "Test Connection (/api/health)")
-                }
-                health?.let { info ->
-                    Text(
-                        text = if (info.ok) {
-                            "OK • DB Connected (${info.latencyMs}ms)"
-                        } else {
-                            "Failed: ${info.message}"
-                        },
-                        color = if (info.ok) AlthafColors.Emerald else AlthafColors.Crimson,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(draftUrl) },
-                colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.NavyPrimary),
-            ) {
-                Text("Save & Connect")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
 }

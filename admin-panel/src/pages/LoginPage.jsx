@@ -11,10 +11,9 @@ export default function LoginPage() {
     login,
     setupInitialAccounts,
     health,
+    fetchHealth,
     showToast,
     currentApiUrl,
-    switchBackendUrl,
-    testBackendUrl,
   } = useAdmin();
   const navigate = useNavigate();
   const location = useLocation();
@@ -24,10 +23,6 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [showServerPanel, setShowServerPanel] = useState(false);
-  const [serverDraftUrl, setServerDraftUrl] = useState(() => currentApiUrl || '');
-  const [testingServer, setTestingServer] = useState(false);
-  const [serverTestMsg, setServerTestMsg] = useState('');
 
   // First-time owner & chef setup (active only when no Admin user exists yet)
   const [needsSetup, setNeedsSetup] = useState(false);
@@ -273,77 +268,17 @@ export default function LoginPage() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
             <span style={{ color: 'var(--color-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <Server size={13} />
-              Server: <code>{currentApiUrl}</code> ({health?.dbConnected ? 'Connected' : health?.status || 'Offline'})
+              Render Backend: <code>{currentApiUrl}</code> ({health?.dbConnected ? 'Connected' : health?.status || 'Offline'})
             </span>
             <button
               type="button"
               className="btn btn-outline btn-sm"
               style={{ fontSize: '0.74rem', padding: '0.2rem 0.55rem' }}
-              onClick={() => {
-                setServerDraftUrl(currentApiUrl || '');
-                setServerTestMsg('');
-                setShowServerPanel((prev) => !prev);
-              }}
+              onClick={() => fetchHealth?.()}
             >
-              {showServerPanel ? 'Close Server Config' : 'Configure Render URL'}
+              Recheck Health
             </button>
           </div>
-
-          {showServerPanel ? (
-            <div style={{ marginTop: '0.65rem', display: 'grid', gap: '0.5rem' }}>
-              <input
-                type="url"
-                className="input-field"
-                value={serverDraftUrl}
-                onChange={(e) => setServerDraftUrl(e.target.value)}
-                placeholder="https://altaf-food-court-backend.onrender.com"
-              />
-              {serverTestMsg ? (
-                <div style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--color-burgundy-dark)' }}>
-                  {serverTestMsg}
-                </div>
-              ) : null}
-              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  disabled={testingServer}
-                  onClick={async () => {
-                    setTestingServer(true);
-                    setServerTestMsg('');
-                    try {
-                      const info = await testBackendUrl(serverDraftUrl);
-                      setServerTestMsg(
-                        info?.dbConnected
-                          ? `OK • ${info.runtime || 'server'} • DB Connected (${info.dbName})`
-                          : `Reachable but DB ${info?.status || 'degraded'}`
-                      );
-                    } catch (err) {
-                      setServerTestMsg(`Failed: ${err.message}`);
-                    } finally {
-                      setTestingServer(false);
-                    }
-                  }}
-                >
-                  {testingServer ? 'Testing...' : 'Test Connection'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={async () => {
-                    try {
-                      await switchBackendUrl(serverDraftUrl);
-                      setShowServerPanel(false);
-                    } catch (err) {
-                      setServerTestMsg(err.message);
-                    }
-                  }}
-                >
-                  Save &amp; Use Backend
-                </button>
-              </div>
-            </div>
-          ) : null}
         </div>
       </div>
     </div>

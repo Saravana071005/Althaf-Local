@@ -2,6 +2,11 @@ import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { env, isOriginAllowed } from '../config/env.js';
+import {
+  cacheGetJson,
+  cacheSetJson,
+  createSocketIoRedisAdapter,
+} from '../config/redis.js';
 import { User } from '../models/User.js';
 import { normalizeUserRole } from '../utils/userRoles.js';
 
@@ -89,7 +94,23 @@ export function initSocketServer(httpServer) {
         const decoded = jwt.verify(String(rawToken).trim(), env.jwtSecret);
         const userId = String(decoded?.sub || '').trim();
         if (mongoose.Types.ObjectId.isValid(userId)) {
-          const user = await User.findById(userId).select('role isActive').lean();
+          const cacheKey = `user:auth:${userId}`;
+          let user = await cacheGetJson(cacheKey);
+          if (!user) {
+            const dbUser = await User.findById(userId)
+              .select('_id adminId name role isActive')
+              .lean();
+            if (dbUser) {
+              user = {
+                _id: String(dbUser._id),
+                adminId: dbUser.adminId,
+                name: dbUser.name,
+                role: normalizeUserRole(dbUser.role),
+                isActive: dbUser.isActive !== false,
+              };
+              await cacheSetJson(cacheKey, user, 45);
+            }
+          }
           if (user && user.isActive !== false) {
             socket.data.userId = userId;
             socket.data.role = normalizeUserRole(user.role);
@@ -140,6 +161,14 @@ export function initSocketServer(httpServer) {
   });
 
   return ioInstance;
+}
+
+export async function attachSocketRedisAdapter() {
+  if (!ioInstance) return false;
+  const adapter = await createSocketIoRedisAdapter();
+  if (!adapter || !ioInstance) return false;
+  ioInstance.adapter(adapter);
+  return true;
 }
 
 export function hasConnectedRoleSockets(role) {

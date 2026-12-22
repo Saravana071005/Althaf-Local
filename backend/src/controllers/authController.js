@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { withMongoTransaction } from '../config/db.js';
+import { cacheInvalidate } from '../config/redis.js';
 import {
   findUserByLoginId,
   hashUserPassword,
@@ -237,6 +238,7 @@ export const changeOwnPassword = asyncHandler(async (req, res) => {
 
   user.passwordHash = await hashUserPassword(String(newPassword));
   await user.save();
+  await cacheInvalidate(`user:auth:${String(user._id)}`);
 
   await recordAuditLog({
     actor: req.user,
@@ -328,6 +330,7 @@ export const updateChefAccount = asyncHandler(async (req, res) => {
   }
 
   await target.save();
+  await cacheInvalidate(`user:auth:${String(target._id)}`);
 
   await recordAuditLog({
     actor: req.user,
@@ -354,6 +357,7 @@ export const deleteChefAccount = asyncHandler(async (req, res) => {
   if (!target) {
     return sendError(res, 'Chef account not found.', 404);
   }
+  await cacheInvalidate(`user:auth:${String(target._id)}`);
 
   await recordAuditLog({
     actor: req.user,
@@ -488,6 +492,7 @@ export const updateWaiterAccount = asyncHandler(async (req, res) => {
   }
 
   await target.save();
+  await cacheInvalidate(`user:auth:${String(target._id)}`);
 
   // Keep denormalized waiter display fields on Tables & TableAssignments synchronized if name/ID changed
   await Promise.all([
@@ -540,6 +545,7 @@ export const deleteWaiterAccount = asyncHandler(async (req, res) => {
   if (!target) {
     return sendError(res, 'Waiter account not found.', 404);
   }
+  await cacheInvalidate(`user:auth:${String(target._id)}`);
 
   await recordAuditLog({
     actor: req.user,

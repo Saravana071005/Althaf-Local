@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import compression from 'compression';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -8,6 +9,7 @@ import morgan from 'morgan';
 
 import { env, isOriginAllowed } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/errorMiddleware.js';
+import { perfMiddleware } from './middleware/perfMiddleware.js';
 import authRoutes from './routes/authRoutes.js';
 import categoryRoutes from './routes/categoryRoutes.js';
 import productRoutes from './routes/productRoutes.js';
@@ -46,9 +48,14 @@ export function createExpressApp() {
         return callback(err);
       },
       credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Althaf-Desktop-Client', 'X-Requested-With'],
+      optionsSuccessStatus: 204,
     })
   );
 
+  app.use(compression({ threshold: 512 }));
+  app.use(perfMiddleware);
   app.use(morgan(env.nodeEnv === 'production' ? 'combined' : 'dev'));
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true }));

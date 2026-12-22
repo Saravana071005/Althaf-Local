@@ -3,6 +3,8 @@ import { AVAILABILITY } from '../constants/availability.js';
 import { withMongoTransaction } from '../config/db.js';
 import { Category } from '../models/Category.js';
 import { Product } from '../models/Product.js';
+import { cacheGetJson, cacheSetJson } from '../config/redis.js';
+import { invalidateCatalogCaches } from '../services/catalogCacheService.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { emitRealtimeEvent } from '../services/socketService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
@@ -23,6 +25,11 @@ function formatCategory(cat, stats = { total: 0, available: 0 }) {
 }
 
 export const listCategories = asyncHandler(async (req, res) => {
+  const cached = await cacheGetJson('catalog:categories:all');
+  if (cached) {
+    return sendSuccess(res, cached);
+  }
+
   const [categories, productCounts] = await Promise.all([
     Category.find().sort({ sortOrder: 1, name: 1 }).lean(),
     Product.aggregate([
@@ -52,10 +59,9 @@ export const listCategories = asyncHandler(async (req, res) => {
     ])
   );
 
-  return sendSuccess(
-    res,
-    categories.map((cat) => formatCategory(cat, countMap.get(String(cat._id))))
-  );
+  const formatted = categories.map((cat) => formatCategory(cat, countMap.get(String(cat._id))));
+  await cacheSetJson('catalog:categories:all', formatted, 60);
+  return sendSuccess(res, formatted);
 });
 
 export const createCategory = asyncHandler(async (req, res) => {
@@ -109,6 +115,7 @@ export const createCategory = asyncHandler(async (req, res) => {
 
   emitRealtimeEvent('categories:updated', { action: 'created', category });
   emitRealtimeEvent('menu:updated', { reason: 'category_created' });
+  await invalidateCatalogCaches();
 
   return sendSuccess(res, category, 'Category created.', 201);
 });
@@ -173,6 +180,7 @@ export const updateCategory = asyncHandler(async (req, res) => {
 
   emitRealtimeEvent('categories:updated', { action: 'updated', category });
   emitRealtimeEvent('menu:updated', { reason: 'category_updated' });
+  await invalidateCatalogCaches();
 
   return sendSuccess(res, category, 'Category updated.');
 });
@@ -218,6 +226,7 @@ export const deleteCategory = asyncHandler(async (req, res) => {
 
   emitRealtimeEvent('categories:updated', { action: 'deleted', categoryId: catId });
   emitRealtimeEvent('menu:updated', { reason: 'category_deleted' });
+  await invalidateCatalogCaches();
 
   return sendSuccess(res, { deletedId: catId }, 'Category deleted.');
 });

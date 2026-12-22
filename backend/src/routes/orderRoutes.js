@@ -31,7 +31,24 @@ router.post('/:id/cancel', cancelOrderByCustomer);
 router.get('/kitchen', requireAuth, requireKitchenRole, listKitchenOrders);
 router.post('/kitchen/received', requireAuth, requireKitchenRole, markKitchenOrdersReceived);
 router.patch('/:id/kitchen-status', requireAuth, requireKitchenRole, updateKitchenOrderStatus);
+router.put('/:id/kitchen-status', requireAuth, requireKitchenRole, updateKitchenOrderStatus);
 router.patch('/:id/items/:itemId/kitchen-status', requireAuth, requireKitchenRole, updateKitchenOrderItemStatus);
+router.put('/:id/items/:itemId/kitchen-status', requireAuth, requireKitchenRole, updateKitchenOrderItemStatus);
+router.patch('/:id/items/:itemId/ready', requireAuth, requireKitchenRole, (req, res, next) => {
+  if (!req.body?.status && !req.body?.orderStatus) {
+    req.body = { ...(req.body || {}), status: 'READY' };
+  }
+  return updateKitchenOrderItemStatus(req, res, next);
+});
+router.put('/:id/items/:itemId/ready', requireAuth, requireKitchenRole, (req, res, next) => {
+  if (!req.body?.status && !req.body?.orderStatus) {
+    req.body = { ...(req.body || {}), status: 'READY' };
+  }
+  return updateKitchenOrderItemStatus(req, res, next);
+});
+// Graceful handler if legacy/stale client hits double-slash /items//kitchen-status (normalized to /items/kitchen-status)
+router.patch('/:id/items/kitchen-status', requireAuth, requireKitchenRole, updateKitchenOrderItemStatus);
+router.put('/:id/items/kitchen-status', requireAuth, requireKitchenRole, updateKitchenOrderItemStatus);
 
 // Full order listing and full Admin transitions strictly locked to ADMIN only
 router.get('/', requireAuth, requireAdminOnly, listOrders);

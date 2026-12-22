@@ -5,6 +5,9 @@ import { PAYMENT_STATUS } from '../constants/payment.js';
 import { TABLE_ENGAGEMENT_STATUS, TABLE_OCCUPANCY } from '../constants/tables.js';
 import { env } from '../config/env.js';
 import { withMongoTransaction } from '../config/db.js';
+import { cacheGetJson, cacheSetJson } from '../config/redis.js';
+import { measureDbCall } from '../middleware/perfMiddleware.js';
+import { getCachedBusinessContext } from './catalogCacheService.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { Order } from '../models/Order.js';
 import { Setting } from '../models/Setting.js';
@@ -946,8 +949,10 @@ export function computeTableEngagementStatus(tableDoc, activeOrders = []) {
 }
 
 export async function getRestaurantBusinessContext(session = null, now = new Date()) {
-  const query = Setting.findOne({ key: 'restaurant' }).select('timezone');
-  if (session) query.session(session);
+  if (!session) {
+    return getCachedBusinessContext(now);
+  }
+  const query = Setting.findOne({ key: 'restaurant' }).select('timezone').session(session);
   const setting = await query.lean();
   const timezone = resolveValidTimezone(setting?.timezone);
   const businessDate = getRestaurantBusinessDate(now, timezone);
@@ -963,6 +968,15 @@ export async function expireStaleDailyTableState({
 } = {}) {
   const opts = session ? { session } : {};
   const resolvedDate = businessDate || getRestaurantBusinessDate(now, timezone);
+  const tblScope = Number.isInteger(Number(tableNumber)) && Number(tableNumber) >= 1 ? `t${Number(tableNumber)}` : 'all';
+  const cacheKey = `daily:expired:${resolvedDate}:${tblScope}`;
+
+  if (!session) {
+    const alreadyCleaned = await cacheGetJson(cacheKey);
+    if (alreadyCleaned) {
+      return { businessDate: resolvedDate, timezone };
+    }
+  }
 
   const dailyFilter = {
     status: 'ACTIVE',
@@ -1016,6 +1030,10 @@ export async function expireStaleDailyTableState({
     }
   }
 
+  if (!session) {
+    await cacheSetJson(cacheKey, true, 3600);
+  }
+
   return { businessDate: resolvedDate, timezone };
 }
 
@@ -1049,19 +1067,38 @@ export async function ensureWaiterTableDailyAccess({
   const { timezone, businessDate } = await getRestaurantBusinessContext(null, now);
   await expireStaleDailyTableState({ businessDate, timezone, tableNumber: tblNum, now });
 
-  const tableDoc = await Table.findOne({ tableNumber: tblNum }).lean();
+  const isCallerAdmin = waiterUser?.role === 'ADMIN';
+  const waiterObjIdQuery =
+    !isCallerAdmin && waiterUser?.id && mongoose.Types.ObjectId.isValid(String(waiterUser.id))
+      ? new mongoose.Types.ObjectId(String(waiterUser.id))
+      : null;
+
+  const [tableDoc, activeAssign, dailyAccess] = await measureDbCall(() =>
+    Promise.all([
+      Table.findOne({ tableNumber: tblNum }).lean(),
+      isCallerAdmin
+        ? Promise.resolve(null)
+        : TableAssignment.findOne({ tableNumber: tblNum, status: 'ACTIVE' }).lean(),
+      waiterObjIdQuery
+        ? TableDailyAccess.findOne({
+            waiter: waiterObjIdQuery,
+            tableNumber: tblNum,
+            businessDate,
+            status: 'ACTIVE',
+          })
+            .select('_id tableNumber businessDate status qrTokenId firstScannedAt lastAccessedAt')
+            .lean()
+        : Promise.resolve(null),
+    ])
+  );
+
   if (!tableDoc) {
     throw Object.assign(new Error(`Table 0${tblNum} not found.`), { statusCode: 404 });
   }
 
-  if (waiterUser?.role === 'ADMIN') {
+  if (isCallerAdmin) {
     return { allowed: true, tableDoc, businessDate, timezone };
   }
-
-  const activeAssign = await TableAssignment.findOne({
-    tableNumber: tblNum,
-    status: 'ACTIVE',
-  }).lean();
 
   if (activeAssign && String(activeAssign.waiter) !== String(waiterUser.id)) {
     throw Object.assign(
@@ -1080,13 +1117,6 @@ export async function ensureWaiterTableDailyAccess({
       { statusCode: 403 }
     );
   }
-
-  const dailyAccess = await TableDailyAccess.findOne({
-    waiter: new mongoose.Types.ObjectId(String(waiterUser.id)),
-    tableNumber: tblNum,
-    businessDate,
-    status: 'ACTIVE',
-  });
 
   const assignDate = activeAssign
     ? activeAssign.businessDate || getRestaurantBusinessDate(activeAssign.scannedAt || activeAssign.createdAt, timezone)
@@ -1216,8 +1246,13 @@ export async function ensureWaiterTableDailyAccess({
   }
 
   if (dailyAccess) {
-    dailyAccess.lastAccessedAt = now;
-    await dailyAccess.save();
+    const prevMs = dailyAccess.lastAccessedAt ? new Date(dailyAccess.lastAccessedAt).getTime() : 0;
+    if (now.getTime() - prevMs >= 30000) {
+      TableDailyAccess.updateOne(
+        { _id: dailyAccess._id },
+        { $set: { lastAccessedAt: now } }
+      ).catch(() => {});
+    }
   }
 
   // Re-attach an idle session automatically if the waiter unlocked this table earlier today and closed a previous session
@@ -1979,21 +2014,43 @@ export async function adminReassignOrReleaseTable({
   });
 }
 
-export async function buildMonitoringPayload({ includeWaiters = false, waiterUserId = null } = {}) {
+export async function buildMonitoringPayload({
+  includeWaiters = false,
+  waiterUserId = null,
+  includeQrTokens = includeWaiters,
+} = {}) {
   const tableFilter = waiterUserId
     ? { assignedWaiter: new mongoose.Types.ObjectId(waiterUserId) }
     : {};
 
-  const [tables, orders, waiterQrDocs, customerQrDocs, auditLogs, waiters] = await Promise.all([
-    Table.find(tableFilter).sort({ tableNumber: 1 }).lean(),
-    Order.find({ tableNumber: { $ne: null } })
-      .sort({ createdAt: -1, _id: -1 })
-      .limit(200)
-      .lean(),
-    TableQrToken.find().sort({ tableNumber: 1, version: -1 }).lean(),
-    CustomerQrToken.find().sort({ tableNumber: 1, version: -1 }).lean(),
-    includeWaiters
-      ? AuditLog.find({
+  const activeOrderFilter = {
+    tableNumber: { $ne: null },
+    sessionClosedAt: null,
+    orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
+    $or: [
+      { orderStatus: { $ne: ORDER_STATUS.SERVED } },
+      { paymentStatus: PAYMENT_STATUS.PENDING },
+    ],
+  };
+
+  const [tables, orders, waiterQrDocs, customerQrDocs, auditLogs, waiters] = await measureDbCall(() =>
+    Promise.all([
+      Table.find(tableFilter).sort({ tableNumber: 1 }).lean(),
+      Order.find(activeOrderFilter)
+        .select(
+          '_id orderCode orderType orderStatus paymentStatus paymentMethod tableNumber tableSessionId items subtotal discountAmount totalAmount assignedWaiter assignedWaiterId assignedWaiterName customer customerName customerMobile submittedByRole submittedAt adminReceivedAt acceptedAt kitchenSentAt chefReceivedAt preparingAt readyAt servedAt sessionClosedAt createdAt updatedAt'
+        )
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(80)
+        .lean(),
+      includeQrTokens
+        ? TableQrToken.find().sort({ tableNumber: 1, version: -1 }).lean()
+        : Promise.resolve([]),
+      includeQrTokens
+        ? CustomerQrToken.find().sort({ tableNumber: 1, version: -1 }).lean()
+        : Promise.resolve([]),
+      includeWaiters
+        ? AuditLog.find({
           action: {
             $in: [
               'WAITER_QR_SCANNED',
@@ -2017,13 +2074,14 @@ export async function buildMonitoringPayload({ includeWaiters = false, waiterUse
           .limit(30)
           .lean()
       : Promise.resolve([]),
-    includeWaiters
-      ? User.find({ role: 'WAITER' })
-          .select('_id adminId name isActive createdAt updatedAt')
-          .sort({ adminId: 1 })
-          .lean()
-      : Promise.resolve([]),
-  ]);
+      includeWaiters
+        ? User.find({ role: 'WAITER' })
+            .select('_id adminId name isActive createdAt updatedAt')
+            .sort({ adminId: 1 })
+            .lean()
+        : Promise.resolve([]),
+    ])
+  );
 
   const qrByTable = new Map();
   for (const doc of waiterQrDocs) {

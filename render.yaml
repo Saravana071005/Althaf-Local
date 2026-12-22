@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: altaf-food-court-backend
+    name: althaf-local-backend
     runtime: node
     plan: free
     rootDir: backend
@@ -17,8 +17,6 @@ services:
         value: "22"
       - key: MONGODB_URI
         sync: false
-      - key: MONGODB_DATABASE
-        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_EXPIRES_IN
@@ -31,23 +29,16 @@ services:
         sync: false
       - key: CHEF_PASSWORD
         sync: false
-      - key: WAITER_USERNAME
-        sync: false
-      - key: WAITER_PASSWORD
-        sync: false
-      - key: CLOUDINARY_CLOUD_NAME
-        sync: false
-      - key: CLOUDINARY_API_KEY
-        sync: false
-      - key: CLOUDINARY_API_SECRET
-        sync: false
+      - key: ALLOW_DESKTOP_LOOPBACK_CORS
+        value: "true"
       - key: CLIENT_ORDERING_URL
         value: https://altaf-food-court-ordering.vercel.app
       - key: CLIENT_AVAILABILITY_URL
         value: https://althaf-website.vercel.app
       - key: CLIENT_WAITER_URL
         value: https://altaf-food-court-g5ff.vercel.app
-      - key: CLIENT_ADMIN_URL
-        sync: false
-      - key: ALLOWED_ORIGINS
-        sync: false
+      # Optional Render Dashboard env vars (add manually only if needed; NOT required for Admin Windows EXE or APKs):
+      # REDIS_URL (recommended for Render cache + Socket.IO adapter: rediss://... or redis://...),
+      # MONGODB_DATABASE, WAITER_USERNAME, WAITER_PASSWORD,
+      # CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET,
+      # CLIENT_ADMIN_URL (only if you also deploy an online browser Admin website), ALLOWED_ORIGINS

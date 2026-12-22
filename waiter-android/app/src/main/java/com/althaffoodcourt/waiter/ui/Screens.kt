@@ -76,10 +76,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -142,17 +144,6 @@ fun WaiterRootScreen(
         WaiterMainShell(state = state, vm = vm)
     }
 
-    if (state.showServerDialog) {
-        ServerConfigModal(
-            currentUrl = state.serverUrl,
-            health = state.healthInfo,
-            checking = state.checkingHealth,
-            onTest = { vm.testServerHealth(it) },
-            onSave = { vm.updateServerUrl(it) },
-            onDismiss = { vm.openServerDialog(false) },
-        )
-    }
-
     if (state.showQrScanner) {
         QrScannerDialog(
             scanningBusy = state.scanningQr,
@@ -197,21 +188,25 @@ fun WaiterLoginScreen(
                         color = AlthafColors.NavySecondary,
                         shape = RoundedCornerShape(20.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                        modifier = Modifier.clickable { vm.openServerDialog(true) },
+                        modifier = Modifier.clickable { vm.testServerHealth() },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Server Settings",
+                                imageVector = if (state.healthInfo?.ok == true) Icons.Default.Wifi else Icons.Default.WifiOff,
+                                contentDescription = "Render Server Status",
                                 tint = AlthafColors.Silver,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = state.serverUrl.removePrefix("http://").removePrefix("https://"),
+                                text = when {
+                                    state.checkingHealth -> "Checking Render..."
+                                    state.healthInfo?.ok == true -> "Render Online"
+                                    else -> "Render Offline • Retry"
+                                },
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -350,7 +345,7 @@ fun WaiterLoginScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { vm.openServerDialog(true) },
+                        .clickable { vm.testServerHealth() },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -365,9 +360,9 @@ fun WaiterLoginScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = if (info.ok) {
-                                "LAN Server Ready (${info.latencyMs}ms) • Tap to change IP"
+                                "Connected to Centralized Render Backend (${info.latencyMs}ms)"
                             } else {
-                                "${info.message} • Tap to configure LAN IP"
+                                "${info.message} • Tap to retry"
                             },
                             color = if (info.ok) AlthafColors.Emerald else AlthafColors.Amber,
                             fontSize = 12.sp,
@@ -435,9 +430,6 @@ fun WaiterMainShell(
                         }
                         IconButton(onClick = { vm.refreshDashboard(silent = false) }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
-                        }
-                        IconButton(onClick = { vm.openServerDialog(true) }) {
-                            Icon(Icons.Default.Settings, contentDescription = "Server", tint = Color.White)
                         }
                         IconButton(onClick = { vm.logout() }) {
                             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Logout", tint = Color.White)
@@ -592,8 +584,6 @@ fun WaiterTablesScreen(
     state: WaiterUiState,
     vm: WaiterViewModel,
 ) {
-    val effectiveServerNowMs = state.localTickMs + state.serverClockOffsetMs
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -675,7 +665,8 @@ fun WaiterTablesScreen(
                 items(state.tables, key = { it.tableNumber }) { tbl ->
                     TableGridCard(
                         table = tbl,
-                        effectiveServerNowMs = effectiveServerNowMs,
+                        tickerFlow = vm.tickerFlow,
+                        serverClockOffsetMs = state.serverClockOffsetMs,
                         onSelect = { vm.selectAndOpenTable(tbl.tableNumber) },
                     )
                 }
@@ -687,15 +678,14 @@ fun WaiterTablesScreen(
 @Composable
 private fun TableGridCard(
     table: TableCardInfo,
-    effectiveServerNowMs: Long,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
     onSelect: () -> Unit,
 ) {
     val ownedByOther = !table.isAssignedToMe && !table.assignedWaiterId.isNullOrBlank()
     val hasReadyItems = table.activeOrders.any { o -> o.items.any { it.itemStatus == "READY" } }
     val oldestActiveIso = table.activeOrders.minByOrNull { it.createdAt ?: "" }?.createdAt ?: table.engagedAt
-    val elapsedMs = if (table.activeOrders.isNotEmpty() || table.isAssignedToMe) {
-        ServerTimeUtils.elapsedBetween(oldestActiveIso, null, effectiveServerNowMs)
-    } else null
+    val trackTimer = table.activeOrders.isNotEmpty() || table.isAssignedToMe
 
     val borderColor = when {
         hasReadyItems -> AlthafColors.Emerald
@@ -765,16 +755,27 @@ private fun TableGridCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = when {
-                    elapsedMs != null -> "Timer: ${ServerTimeUtils.formatDurationMs(elapsedMs)}"
-                    ownedByOther -> "Assigned: ${table.assignedWaiterId ?: ""}"
-                    else -> "Tap to Take Order"
-                },
-                fontSize = 11.sp,
-                color = AlthafColors.TextSecondary,
-                fontWeight = FontWeight.Medium,
-            )
+            if (trackTimer) {
+                val tickMs by tickerFlow.collectAsState()
+                val elapsedMs = ServerTimeUtils.elapsedBetween(
+                    oldestActiveIso,
+                    null,
+                    tickMs + serverClockOffsetMs,
+                )
+                Text(
+                    text = "Timer: ${ServerTimeUtils.formatDurationMs(elapsedMs)}",
+                    fontSize = 11.sp,
+                    color = AlthafColors.TextSecondary,
+                    fontWeight = FontWeight.Medium,
+                )
+            } else {
+                Text(
+                    text = if (ownedByOther) "Assigned: ${table.assignedWaiterId ?: ""}" else "Tap to Take Order",
+                    fontSize = 11.sp,
+                    color = AlthafColors.TextSecondary,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
         }
     }
 }
@@ -1111,7 +1112,6 @@ fun WaiterOrdersScreen(
     state: WaiterUiState,
     vm: WaiterViewModel,
 ) {
-    val effectiveServerNowMs = state.localTickMs + state.serverClockOffsetMs
     if (state.myOrders.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
@@ -1133,7 +1133,8 @@ fun WaiterOrdersScreen(
         items(state.myOrders, key = { it.id }) { order ->
             WaiterOrderCard(
                 order = order,
-                effectiveServerNowMs = effectiveServerNowMs,
+                tickerFlow = vm.tickerFlow,
+                serverClockOffsetMs = state.serverClockOffsetMs,
                 delayThresholdMin = state.servingDelayThresholdMinutes,
                 inFlightServeKeys = state.inFlightServeKeys,
                 inFlightCancel = order.id in state.inFlightCancelIds,
@@ -1147,7 +1148,8 @@ fun WaiterOrdersScreen(
 @Composable
 private fun WaiterOrderCard(
     order: WaiterOrder,
-    effectiveServerNowMs: Long,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
     delayThresholdMin: Int,
     inFlightServeKeys: Set<String>,
     inFlightCancel: Boolean,
@@ -1166,15 +1168,6 @@ private fun WaiterOrderCard(
 
     val submittedIso = order.submittedAt ?: order.createdAt
     val totalEndIso = order.servedAt ?: order.rejectedAt
-    val timerTotalMs = ServerTimeUtils.elapsedBetween(submittedIso, totalEndIso, effectiveServerNowMs)
-    val timerAdminReviewMs = ServerTimeUtils.elapsedBetween(
-        submittedIso,
-        order.acceptedAt ?: order.rejectedAt,
-        effectiveServerNowMs,
-    )
-    val timerKitchenMs = if (order.acceptedAt != null) {
-        ServerTimeUtils.elapsedBetween(order.acceptedAt, order.readyAt, effectiveServerNowMs)
-    } else null
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1227,40 +1220,27 @@ private fun WaiterOrderCard(
                 )
             }
 
-            // Server-Synced Timers A / B / Total
+            // Server-Synced Timers A / B / Total (isolated recomposition via tickerFlow)
             Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFF8FAFC), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Review: ${ServerTimeUtils.formatDurationMs(timerAdminReviewMs)}",
-                    fontSize = 11.sp,
-                    color = AlthafColors.TextSecondary,
-                )
-                Text(
-                    text = "Kitchen: ${ServerTimeUtils.formatDurationMs(timerKitchenMs)}",
-                    fontSize = 11.sp,
-                    color = AlthafColors.TextSecondary,
-                )
-                Text(
-                    text = "Total: ${ServerTimeUtils.formatDurationMs(timerTotalMs)}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AlthafColors.NavyPrimary,
-                )
-            }
+            WaiterOrderTimerStrip(
+                submittedIso = submittedIso,
+                totalEndIso = totalEndIso,
+                acceptedAt = order.acceptedAt,
+                rejectedAt = order.rejectedAt,
+                readyAt = order.readyAt,
+                tickerFlow = tickerFlow,
+                serverClockOffsetMs = serverClockOffsetMs,
+            )
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = AlthafColors.Border)
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 order.items.forEach { item ->
                     val lockKey = "${order.id}::${item.itemId}"
+                    val tickMs by tickerFlow.collectAsState()
+                    val itemNowMs = tickMs + serverClockOffsetMs
                     val itemReadyWaitMs = if (item.kitchenReadyAt != null) {
-                        ServerTimeUtils.elapsedBetween(item.kitchenReadyAt, item.servedAt, effectiveServerNowMs)
+                        ServerTimeUtils.elapsedBetween(item.kitchenReadyAt, item.servedAt, itemNowMs)
                     } else null
                     val overdue = item.itemStatus == "READY" &&
                         (itemReadyWaitMs ?: 0L) >= delayThresholdMin * 60_000L
@@ -1401,76 +1381,49 @@ fun WaiterAlertsScreen(
 }
 
 @Composable
-fun ServerConfigModal(
-    currentUrl: String,
-    health: ServerHealthInfo?,
-    checking: Boolean,
-    onTest: (String) -> Unit,
-    onSave: (String) -> Unit,
-    onDismiss: () -> Unit,
+private fun WaiterOrderTimerStrip(
+    submittedIso: String?,
+    totalEndIso: String?,
+    acceptedAt: String?,
+    rejectedAt: String?,
+    readyAt: String?,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
 ) {
-    var draftUrl by remember(currentUrl) { mutableStateOf(currentUrl) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Centralized Backend Settings", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Connect this Waiter app to your centralized Render HTTPS Backend URL or local PC server.",
-                    fontSize = 12.sp,
-                    color = AlthafColors.TextSecondary,
-                )
-                OutlinedTextField(
-                    value = draftUrl,
-                    onValueChange = { draftUrl = it },
-                    label = { Text("Backend Base URL (https://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { draftUrl = BuildConfig.DEFAULT_SERVER_URL },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Render Default", fontSize = 11.sp)
-                    }
-                    OutlinedButton(
-                        onClick = { draftUrl = "http://10.0.2.2:5000" },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Emulator Test", fontSize = 11.sp)
-                    }
-                }
-                OutlinedButton(
-                    onClick = { onTest(draftUrl) },
-                    enabled = !checking,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (checking) "Checking..." else "Test Connection (/api/health)")
-                }
-                health?.let { info ->
-                    Text(
-                        text = if (info.ok) "OK • DB Connected (${info.latencyMs}ms)" else "Failed: ${info.message}",
-                        color = if (info.ok) AlthafColors.Emerald else AlthafColors.Crimson,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(draftUrl) },
-                colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.NavyPrimary),
-            ) {
-                Text("Save & Connect")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
+    val tickMs by tickerFlow.collectAsState()
+    val effectiveServerNowMs = tickMs + serverClockOffsetMs
+    val timerTotalMs = ServerTimeUtils.elapsedBetween(submittedIso, totalEndIso, effectiveServerNowMs)
+    val timerAdminReviewMs = ServerTimeUtils.elapsedBetween(
+        submittedIso,
+        acceptedAt ?: rejectedAt,
+        effectiveServerNowMs,
     )
+    val timerKitchenMs = if (acceptedAt != null) {
+        ServerTimeUtils.elapsedBetween(acceptedAt, readyAt, effectiveServerNowMs)
+    } else null
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFFF8FAFC), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "Review: ${ServerTimeUtils.formatDurationMs(timerAdminReviewMs)}",
+            fontSize = 11.sp,
+            color = AlthafColors.TextSecondary,
+        )
+        Text(
+            text = "Kitchen: ${ServerTimeUtils.formatDurationMs(timerKitchenMs)}",
+            fontSize = 11.sp,
+            color = AlthafColors.TextSecondary,
+        )
+        Text(
+            text = "Total: ${ServerTimeUtils.formatDurationMs(timerTotalMs)}",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = AlthafColors.NavyPrimary,
+        )
+    }
 }

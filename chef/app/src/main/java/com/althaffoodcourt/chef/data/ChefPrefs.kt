@@ -7,12 +7,10 @@ class ChefPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("althaf_chef_prefs", Context.MODE_PRIVATE)
 
     fun getServerUrl(): String {
-        val saved = prefs.getString(KEY_SERVER_URL, null)
-        return normalizeServerUrl(saved ?: BuildConfig.DEFAULT_SERVER_URL)
-    }
-
-    fun setServerUrl(url: String) {
-        prefs.edit().putString(KEY_SERVER_URL, normalizeServerUrl(url)).apply()
+        if (prefs.contains(KEY_SERVER_URL)) {
+            prefs.edit().remove(KEY_SERVER_URL).apply()
+        }
+        return BuildConfig.DEFAULT_SERVER_URL
     }
 
     fun getToken(): String? = prefs.getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() }

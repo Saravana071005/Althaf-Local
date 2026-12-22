@@ -1,5 +1,6 @@
 package com.althaffoodcourt.waiter.network
 
+import android.util.Log
 import com.althaffoodcourt.waiter.data.MenuCategory
 import com.althaffoodcourt.waiter.data.MenuProduct
 import com.althaffoodcourt.waiter.data.ServerHealthInfo
@@ -11,6 +12,7 @@ import com.althaffoodcourt.waiter.data.WaiterOrderItem
 import com.althaffoodcourt.waiter.data.WaiterUser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,9 +49,11 @@ class ApiException(val code: Int, message: String) : Exception(message)
 class WaiterApiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     suspend fun checkHealth(baseUrl: String): ServerHealthInfo = withContext(Dispatchers.IO) {
@@ -238,16 +242,19 @@ class WaiterApiClient {
             tbl
         }
 
-    suspend fun selectTable(baseUrl: String, token: String, tableNumber: Int): Long? =
-        withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url("$baseUrl/api/waiter/tables/$tableNumber/select")
-                .header("Authorization", "Bearer $token")
-                .post("{}".toRequestBody(jsonMediaType))
-                .build()
-            val root = executeJson(req, baseUrl)
-            ServerTimeUtils.parseIsoMs(root.optJSONObject("data")?.optString("serverNow", ""))
-        }
+    suspend fun selectTableWithMenu(
+        baseUrl: String,
+        token: String,
+        tableNumber: Int,
+    ): WaiterTableMenuPayload = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/api/waiter/tables/$tableNumber/select?includeMenu=1")
+            .header("Authorization", "Bearer $token")
+            .post("{}".toRequestBody(jsonMediaType))
+            .build()
+        val root = executeJson(req, baseUrl)
+        parseTableMenuData(root.optJSONObject("data") ?: JSONObject())
+    }
 
     suspend fun fetchTableMenuAndOrders(
         baseUrl: String,
@@ -260,7 +267,10 @@ class WaiterApiClient {
             .get()
             .build()
         val root = executeJson(req, baseUrl)
-        val data = root.optJSONObject("data") ?: JSONObject()
+        parseTableMenuData(root.optJSONObject("data") ?: JSONObject())
+    }
+
+    private fun parseTableMenuData(data: JSONObject): WaiterTableMenuPayload {
 
         val catArr = data.optJSONArray("categories") ?: JSONArray()
         val categories = ArrayList<MenuCategory>(catArr.length())
@@ -311,7 +321,7 @@ class WaiterApiClient {
             recentArr.optJSONObject(i)?.let { recent.add(parseOrder(it)) }
         }
 
-        WaiterTableMenuPayload(
+        return WaiterTableMenuPayload(
             categories = categories,
             products = products,
             activeOrders = active,
@@ -400,9 +410,13 @@ class WaiterApiClient {
         }
 
     private fun executeJson(req: Request, baseUrl: String): JSONObject {
+        val startedAt = System.nanoTime()
         try {
             client.newCall(req).execute().use { resp ->
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000.0
                 val rawBody = resp.body?.string().orEmpty()
+                val serverTiming = resp.header("Server-Timing") ?: "-"
+                Log.d("WaiterPerf", "${req.method} ${req.url.encodedPath} -> ${resp.code} in ${"%.1f".format(elapsedMs)}ms | server=$serverTiming")
                 val json = try {
                     JSONObject(rawBody.ifBlank { "{}" })
                 } catch (_: Exception) {
@@ -442,9 +456,12 @@ class WaiterApiClient {
             val items = ArrayList<WaiterOrderItem>(rawItems.length())
             for (idx in 0 until rawItems.length()) {
                 val it = rawItems.optJSONObject(idx) ?: continue
+                val resolvedItemId = optNullableString(it, "itemId")
+                    ?: optNullableString(it, "_id")
+                    ?: "idx-${it.optInt("itemIndex", idx)}"
                 items.add(
                     WaiterOrderItem(
-                        itemId = it.optString("itemId", "idx-$idx"),
+                        itemId = resolvedItemId,
                         itemIndex = it.optInt("itemIndex", idx),
                         productName = it.optString("productName", "Menu Item"),
                         quantity = it.optInt("quantity", 1).coerceAtLeast(1),

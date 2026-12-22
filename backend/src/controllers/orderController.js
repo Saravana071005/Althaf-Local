@@ -12,6 +12,7 @@ import {
 import { PAYMENT_METHODS, PAYMENT_STATUS } from '../constants/payment.js';
 import { TABLE_COUNT, TABLE_OCCUPANCY } from '../constants/tables.js';
 import { withMongoTransaction } from '../config/db.js';
+import { acquireIdempotencyLock, releaseIdempotencyLock } from '../config/redis.js';
 import { Order } from '../models/Order.js';
 import { Table } from '../models/Table.js';
 import { recordAuditLog } from '../services/auditService.js';
@@ -379,6 +380,24 @@ export async function executeCreateOrderCore({
         deduplicated: true,
       };
     }
+    const lock = await acquireIdempotencyLock(`order-create:${cleanClientRequestId}`, 15);
+    if (!lock.acquired) {
+      await new Promise((r) => setTimeout(r, 250));
+      const raceDoc = await Order.findOne({ clientRequestId: cleanClientRequestId }).lean();
+      if (raceDoc) {
+        return {
+          createdOrder: raceDoc,
+          customerId: raceDoc.customer ? String(raceDoc.customer) : null,
+          couponApplied: null,
+          parsedTable: raceDoc.tableNumber,
+          cancellationToken: '',
+          deduplicated: true,
+        };
+      }
+      throw Object.assign(new Error('Duplicate order submission is already in progress.'), {
+        statusCode: 409,
+      });
+    }
   }
 
   const cancellationToken = generateCancellationToken();
@@ -624,6 +643,10 @@ export async function executeCreateOrderCore({
       }
     }
     throw err;
+  } finally {
+    if (cleanClientRequestId) {
+      releaseIdempotencyLock(`order-create:${cleanClientRequestId}`).catch(() => {});
+    }
   }
 }
 
@@ -1307,6 +1330,17 @@ export const updateKitchenOrderItemStatus = asyncHandler(async (req, res) => {
     );
   }
 
+  const rawItemIdentifier =
+    req.params?.itemId ??
+    req.body?.itemId ??
+    (req.body?.itemIndex !== undefined && req.body?.itemIndex !== null
+      ? `idx-${req.body.itemIndex}`
+      : '');
+  const resolvedIdentifier = String(rawItemIdentifier || '').trim();
+  if (!resolvedIdentifier || resolvedIdentifier === 'null' || resolvedIdentifier === 'undefined') {
+    return sendError(res, 'Food item identifier (itemId or itemIndex) is required.', 400);
+  }
+
   const { updatedDoc, updatedItem, becameReady } = await withMongoTransaction(async (session) => {
     const opts = session ? { session } : {};
     const orderDoc = await findOrderDocByParam(req.params.id, session);
@@ -1322,7 +1356,7 @@ export const updateKitchenOrderItemStatus = asyncHandler(async (req, res) => {
       );
     }
 
-    const itemIndex = resolveOrderItemIndex(orderDoc, req.params.itemId);
+    const itemIndex = resolveOrderItemIndex(orderDoc, resolvedIdentifier);
     if (itemIndex < 0) {
       throw Object.assign(new Error('Food item not found on this order.'), { statusCode: 404 });
     }
@@ -1422,7 +1456,9 @@ export const updateKitchenOrderItemStatus = asyncHandler(async (req, res) => {
 });
 
 export const updateKitchenOrderStatus = asyncHandler(async (req, res) => {
-  const { orderStatus } = req.body || {};
+  const orderStatus = String(req.body?.orderStatus || req.body?.status || '')
+    .trim()
+    .toUpperCase();
   if (!CHEF_UPDATABLE_STATUSES.includes(orderStatus)) {
     return sendError(
       res,

@@ -6,6 +6,7 @@ import {
   ORDER_STATUS,
 } from '../constants/orderStatus.js';
 import { PAYMENT_STATUS } from '../constants/payment.js';
+import { cacheGetJson, cacheSetJson } from '../config/redis.js';
 import { Notification } from '../models/Notification.js';
 import { Order } from '../models/Order.js';
 import { Setting } from '../models/Setting.js';
@@ -30,14 +31,32 @@ export function formatNotificationForClient(doc) {
 }
 
 export async function getServingDelayThresholdMinutes(session = null) {
+  if (!session) {
+    const cached = await cacheGetJson('settings:delay-threshold');
+    if (cached && Number.isFinite(Number(cached.minutes))) {
+      return Number(cached.minutes);
+    }
+  }
   const q = Setting.findOne({ key: 'restaurant' }).select('servingDelayThresholdMinutes').lean();
   if (session) q.session(session);
   const sett = await q;
   const parsed = Number(sett?.servingDelayThresholdMinutes);
-  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 120) {
-    return parsed;
+  const result =
+    Number.isFinite(parsed) && parsed >= 1 && parsed <= 120
+      ? parsed
+      : DEFAULT_SERVING_DELAY_MINUTES;
+  if (!session) {
+    await cacheSetJson('settings:delay-threshold', { minutes: result }, 90);
   }
-  return DEFAULT_SERVING_DELAY_MINUTES;
+  return result;
+}
+
+export function scheduleBackgroundDelaySweep() {
+  const nowMs = Date.now();
+  if (sweepInFlight || nowMs - lastSweepMs < 6000) return;
+  setImmediate(() => {
+    evaluateDelayAndPaymentNotifications().catch(() => {});
+  });
 }
 
 export function emitNotificationRealtime(notificationDoc, eventName = 'notification:created') {
