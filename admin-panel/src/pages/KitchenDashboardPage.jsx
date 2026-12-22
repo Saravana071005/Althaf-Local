@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CheckCheck, ChefHat, Clock, Flame, CheckCircle2 } from 'lucide-react';
+import { LiveShortDuration } from '../components/LiveTimers';
 import {
   CHEF_VISIBLE_STATUSES,
   deriveOrderItemStatus,
@@ -17,15 +18,6 @@ import EmptyState from '../components/EmptyState';
 import { OrderStatusBadge } from '../components/StatusBadges';
 import { useAdmin } from '../context/AdminContext';
 
-function formatElapsedShort(isoString, nowMs) {
-  const ms = Date.parse(isoString || 0);
-  if (!Number.isFinite(ms)) return '';
-  const totalSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${mins}m ${String(secs).padStart(2, '0')}s`;
-}
-
 export default function KitchenDashboardPage() {
   const {
     orders,
@@ -35,12 +27,6 @@ export default function KitchenDashboardPage() {
   } = useAdmin();
   const [queueView, setQueueView] = useState('all');
   const [busyKey, setBusyKey] = useState('');
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   // Chef sees ONLY accepted/active kitchen orders (ACCEPTED, PREPARING, READY)
   const kitchenOrders = useMemo(
@@ -277,13 +263,18 @@ export default function KitchenDashboardPage() {
 
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <span style={{ fontSize: '0.73rem', color: 'var(--text-secondary)' }}>
-                              {isItemPreparing && item.preparingAt
-                                ? `Preparing: ${formatElapsedShort(item.preparingAt, nowMs)}`
-                                : isItemReady && item.kitchenReadyAt
-                                  ? `Ready at ${formatOrderTime(item.kitchenReadyAt)} (Wait ${formatElapsedShort(item.kitchenReadyAt, nowMs)})`
-                                  : isItemServed && item.servedAt
-                                    ? `Served by Waiter at ${formatOrderTime(item.servedAt)}`
-                                    : 'Waiting in queue'}
+                              {isItemPreparing && item.preparingAt ? (
+                                <LiveShortDuration startIso={item.preparingAt} prefix="Preparing: " />
+                              ) : isItemReady && item.kitchenReadyAt ? (
+                                <>
+                                  Ready at {formatOrderTime(item.kitchenReadyAt)} (
+                                  <LiveShortDuration startIso={item.kitchenReadyAt} prefix="Wait " suffix=")" />
+                                </>
+                              ) : isItemServed && item.servedAt ? (
+                                `Served by Waiter at ${formatOrderTime(item.servedAt)}`
+                              ) : (
+                                'Waiting in queue'
+                              )}
                             </span>
 
                             <div style={{ display: 'flex', gap: '0.35rem' }}>

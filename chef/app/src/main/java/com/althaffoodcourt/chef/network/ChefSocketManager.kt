@@ -27,11 +27,11 @@ class ChefSocketManager(
         try {
             onStateChanged(SocketConnState.CONNECTING, null)
             val opts = IO.Options().apply {
-                forceNew = true
+                forceNew = false
                 reconnection = true
                 reconnectionAttempts = Int.MAX_VALUE
-                reconnectionDelay = 1500
-                reconnectionDelayMax = 8000
+                reconnectionDelay = 1000
+                reconnectionDelayMax = 5000
                 timeout = 10000
                 transports = arrayOf("websocket", "polling")
                 auth = mapOf("token" to token)

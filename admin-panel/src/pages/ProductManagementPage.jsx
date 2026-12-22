@@ -12,12 +12,12 @@ import {
   EyeOff,
   CheckCircle2,
   XCircle,
-  AlertTriangle,
   Package,
   RefreshCw,
   ChevronLeft,
   ChevronRight,
   SlidersHorizontal,
+  Camera,
 } from 'lucide-react';
 import { AVAILABILITY } from '../../../../shared/constants/availability.js';
 import {
@@ -40,269 +40,163 @@ const AVAILABILITY_OPTIONS = [
   { value: AVAILABILITY.LIMITED, label: 'Limited Stock' },
 ];
 
-function buildDraftFromProduct(product, fallbackCategoryId = '') {
-  return {
-    productName: product.productName || '',
-    description: product.description || '',
-    categoryId: product.categoryId?._id || product.categoryId || fallbackCategoryId,
-    price: String(product.price ?? ''),
-    displayOrder: String(product.displayOrder ?? 0),
-    availability: product.availability || AVAILABILITY.AVAILABLE,
-    isVisible: product.isVisible !== false,
-    isVeg: Boolean(product.isVeg),
-    imageUrl: product.imageUrl || '',
-    selectedFile: null,
-    previewUrl: product.imageUrl ? resolveImageUrl(product.imageUrl, API_BASE_URL) : '',
-    removeImage: false,
-  };
-}
+function ProductImageQuickModal({ product, onSave, onClose }) {
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [imageUrlInput, setImageUrlInput] = useState('');
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [removeImage, setRemoveImage] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
-function ProductInlineEditor({
-  product,
-  draft,
-  categories,
-  saving,
-  errorMsg,
-  onChangeDraft,
-  onSave,
-  onCancel,
-}) {
-  if (!draft) return null;
+  useEffect(() => {
+    if (!product) return;
+    setSelectedFile(null);
+    setImageUrlInput(product.imageUrl || '');
+    setPreviewUrl(product.imageUrl ? resolveImageUrl(product.imageUrl, API_BASE_URL) : '');
+    setRemoveImage(false);
+    setErrorMsg('');
+    setSaving(false);
+  }, [product]);
 
-  const handleFilePick = (e) => {
+  if (!product) return null;
+
+  const handleFileChange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    onChangeDraft({
-      selectedFile: file,
-      removeImage: false,
-      previewUrl: URL.createObjectURL(file),
-    });
+    setSelectedFile(file);
+    setRemoveImage(false);
+    setPreviewUrl(URL.createObjectURL(file));
   };
 
   const handleClearImage = () => {
-    onChangeDraft({
-      selectedFile: null,
-      imageUrl: '',
-      previewUrl: '',
-      removeImage: true,
-    });
+    setSelectedFile(null);
+    setImageUrlInput('');
+    setPreviewUrl('');
+    setRemoveImage(true);
+  };
+
+  const hasPendingChange =
+    Boolean(selectedFile) ||
+    removeImage ||
+    String(imageUrlInput || '').trim() !== String(product.imageUrl || '').trim();
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!hasPendingChange) {
+      onClose();
+      return;
+    }
+
+    const formData = new FormData();
+    if (selectedFile) {
+      formData.append('image', selectedFile);
+    } else if (removeImage) {
+      formData.append('removeImage', 'true');
+    } else {
+      formData.append('imageUrl', String(imageUrlInput || '').trim());
+    }
+
+    setSaving(true);
+    setErrorMsg('');
+    try {
+      await onSave(product._id, formData);
+      onClose();
+    } catch (err) {
+      setErrorMsg(err.message || 'Image update failed. Existing image has been preserved.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <div className="product-inline-drawer" role="region" aria-label={`Edit ${product.productName}`}>
-      <div className="product-inline-drawer__header">
-        <div>
-          <strong style={{ color: 'var(--brand-navy)', fontSize: '0.95rem' }}>
-            Edit Product: {product.productName}
-          </strong>
-          <span style={{ marginLeft: 8, fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-            Code: <code>{product.productId}</code>
-          </span>
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="quick-img-title">
+      <form className="modal-card" style={{ maxWidth: 460 }} onSubmit={handleSubmit}>
+        <div className="modal-header">
+          <h3 id="quick-img-title" className="modal-title">
+            Edit Product Image — {product.productName}
+          </h3>
+          <button type="button" className="modal-close-btn" onClick={() => !saving && onClose()} aria-label="Close">
+            <X size={18} />
+          </button>
         </div>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel} aria-label="Close inline editor">
-          <X size={15} /> Cancel
-        </button>
-      </div>
 
-      {errorMsg ? (
-        <div
-          role="alert"
-          style={{
-            marginBottom: '0.75rem',
-            padding: '0.55rem 0.8rem',
-            borderRadius: 8,
-            background: '#fef2f2',
-            border: '1px solid #fecaca',
-            color: '#991b1b',
-            fontSize: '0.83rem',
-            fontWeight: 600,
-          }}
-        >
-          {errorMsg}
-        </div>
-      ) : null}
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+          {errorMsg ? (
+            <div style={{ padding: '0.6rem 0.85rem', borderRadius: 8, background: '#fee2e2', color: '#b91c1c', fontSize: '0.84rem', fontWeight: 600 }}>
+              {errorMsg}
+            </div>
+          ) : null}
 
-      <div className="product-inline-drawer__grid">
-        {/* Image Management Column */}
-        <div className="product-inline-drawer__media">
-          <span className="form-label">Product Image</span>
-          <div className="product-inline-drawer__preview">
-            {draft.previewUrl ? (
-              <img
-                src={draft.previewUrl}
-                alt={draft.productName || product.productName}
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-              />
+          <div
+            style={{
+              width: '100%',
+              aspectRatio: '16 / 10',
+              borderRadius: 12,
+              overflow: 'hidden',
+              border: '1px solid var(--border-strong)',
+              background: 'var(--bg-primary)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            {previewUrl ? (
+              <img src={previewUrl} alt={product.productName} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
             ) : (
-              <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.76rem', padding: '0.5rem' }}>
-                <ImageIcon size={24} style={{ margin: '0 auto 0.25rem', opacity: 0.7 }} />
-                No Image
+              <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.84rem' }}>
+                <ImageIcon size={32} style={{ opacity: 0.6, marginBottom: 6 }} />
+                <div>No Image Selected</div>
               </div>
             )}
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', width: '100%' }}>
-            <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', justifyContent: 'center' }}>
+          <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+            <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', flex: 1, justifyContent: 'center' }}>
               <Upload size={14} />
-              {draft.selectedFile
-                ? draft.selectedFile.name.slice(0, 18)
-                : draft.previewUrl
-                  ? 'Replace Image'
-                  : 'Upload Image'}
+              {selectedFile ? selectedFile.name.slice(0, 24) : previewUrl ? 'Choose Replacement Image' : 'Upload Image'}
               <input
                 type="file"
                 accept="image/*"
-                onChange={handleFilePick}
+                onChange={handleFileChange}
                 style={{ display: 'none' }}
               />
             </label>
 
-            {(draft.previewUrl || product.imageUrl) && !draft.removeImage ? (
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                onClick={handleClearImage}
-                style={{ justifyContent: 'center' }}
-              >
-                <Trash2 size={13} /> Remove Image
+            {previewUrl || (product.imageUrl && !removeImage) ? (
+              <button type="button" className="btn btn-danger btn-sm" onClick={handleClearImage}>
+                <Trash2 size={14} /> Remove Image
               </button>
             ) : null}
+          </div>
 
+          <div>
+            <label htmlFor="quick-img-url" className="form-label">Or Image URL</label>
             <input
+              id="quick-img-url"
               type="text"
               className="input-field"
-              style={{ fontSize: '0.78rem', padding: '0.42rem 0.6rem' }}
-              placeholder="Or paste image URL..."
-              value={draft.removeImage ? '' : draft.imageUrl}
+              placeholder="Paste image URL or keep existing..."
+              value={removeImage ? '' : imageUrlInput}
               onChange={(e) => {
-                const nextVal = e.target.value;
-                onChangeDraft({
-                  imageUrl: nextVal,
-                  selectedFile: null,
-                  removeImage: false,
-                  previewUrl: nextVal ? resolveImageUrl(nextVal, API_BASE_URL) : '',
-                });
+                const v = e.target.value;
+                setImageUrlInput(v);
+                setSelectedFile(null);
+                setRemoveImage(false);
+                setPreviewUrl(v ? resolveImageUrl(v, API_BASE_URL) : '');
               }}
             />
           </div>
         </div>
 
-        {/* Core Product Fields */}
-        <div className="product-inline-drawer__fields">
-          <div className="product-inline-drawer__row2">
-            <div>
-              <label className="form-label" htmlFor={`edit-name-${product._id}`}>Product Name *</label>
-              <input
-                id={`edit-name-${product._id}`}
-                type="text"
-                className="input-field"
-                value={draft.productName}
-                onChange={(e) => onChangeDraft({ productName: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="form-label" htmlFor={`edit-cat-${product._id}`}>Category *</label>
-              <select
-                id={`edit-cat-${product._id}`}
-                className="select-field"
-                value={draft.categoryId}
-                onChange={(e) => onChangeDraft({ categoryId: e.target.value })}
-              >
-                {categories.map((cat) => (
-                  <option key={cat._id} value={cat._id}>
-                    {cat.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="product-inline-drawer__row3">
-            <div>
-              <label className="form-label" htmlFor={`edit-price-${product._id}`}>Price (₹) *</label>
-              <input
-                id={`edit-price-${product._id}`}
-                type="number"
-                min="1"
-                step="0.5"
-                className="input-field"
-                value={draft.price}
-                onChange={(e) => onChangeDraft({ price: e.target.value })}
-              />
-            </div>
-
-            <div>
-              <label className="form-label" htmlFor={`edit-avail-${product._id}`}>Availability Status</label>
-              <select
-                id={`edit-avail-${product._id}`}
-                className="select-field"
-                value={draft.availability}
-                onChange={(e) => onChangeDraft({ availability: e.target.value })}
-              >
-                {AVAILABILITY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="form-label" htmlFor={`edit-order-${product._id}`}>Display Order</label>
-              <input
-                id={`edit-order-${product._id}`}
-                type="number"
-                className="input-field"
-                value={draft.displayOrder}
-                onChange={(e) => onChangeDraft({ displayOrder: e.target.value })}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="form-label" htmlFor={`edit-desc-${product._id}`}>Description *</label>
-            <textarea
-              id={`edit-desc-${product._id}`}
-              rows={2}
-              className="textarea-field"
-              value={draft.description}
-              onChange={(e) => onChangeDraft({ description: e.target.value })}
-            />
-          </div>
-
-          <div className="product-inline-drawer__footer">
-            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`filter-pill ${draft.isVisible ? 'filter-pill--active' : ''}`}
-                onClick={() => onChangeDraft({ isVisible: !draft.isVisible })}
-              >
-                {draft.isVisible ? <Eye size={13} /> : <EyeOff size={13} />}
-                <span style={{ marginLeft: 4 }}>
-                  {draft.isVisible ? 'Visible on Websites' : 'Hidden from Websites'}
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`filter-pill ${draft.isVeg ? 'filter-pill--active' : ''}`}
-                onClick={() => onChangeDraft({ isVeg: !draft.isVeg })}
-              >
-                {draft.isVeg ? 'Veg Dish' : 'Non-Veg Dish'}
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-outline btn-sm" onClick={onCancel} disabled={saving}>
-                Cancel
-              </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={onSave} disabled={saving}>
-                <Check size={14} />
-                {saving ? 'Saving Changes...' : 'Save Changes'}
-              </button>
-            </div>
-          </div>
+        <div className="modal-footer">
+          <button type="button" className="btn btn-outline" disabled={saving} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? 'Uploading...' : hasPendingChange ? 'Save Image' : 'Done'}
+          </button>
         </div>
-      </div>
+      </form>
     </div>
   );
 }
@@ -325,23 +219,28 @@ export default function ProductManagementPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [availFilter, setAvailFilter] = useState('ALL');
+  const [waiterVisFilter, setWaiterVisFilter] = useState('ALL');
   const [minPrice, setMinPrice] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
   const [sortBy, setSortBy] = useState('updated_desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  // Create Modal
-  const [createModalOpen, setCreateModalOpen] = useState(false);
+  // Add / Full Edit Product Modal State
+  const [formModalOpen, setFormModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState(null);
 
-  // Inline Expandable Editor State
-  const [expandedId, setExpandedId] = useState(null);
-  const [editDraft, setEditDraft] = useState(null);
-  const [savingInline, setSavingInline] = useState(false);
-  const [inlineError, setInlineError] = useState('');
+  // Quick Hover Image Edit Modal
+  const [quickImageProduct, setQuickImageProduct] = useState(null);
 
-  // Quick availability lock
+  // Inline Product Name Editing State
+  const [inlineNameId, setInlineNameId] = useState(null);
+  const [inlineNameValue, setInlineNameValue] = useState('');
+  const [savingNameId, setSavingNameId] = useState(null);
+
+  // Quick status & visibility locks
   const [updatingAvailId, setUpdatingAvailId] = useState(null);
+  const [updatingWaiterVisId, setUpdatingWaiterVisId] = useState(null);
 
   // Single Delete Confirmation
   const [deletingProduct, setDeletingProduct] = useState(null);
@@ -362,7 +261,6 @@ export default function ProductManagementPage() {
     }
   }, [categories, bulkCategoryId]);
 
-  // Keep selectedIds valid when products reload
   useEffect(() => {
     const activeIds = new Set(products.map((p) => p._id));
     setSelectedIds((prev) => {
@@ -374,10 +272,12 @@ export default function ProductManagementPage() {
   const summaryCounts = useMemo(() => {
     const total = products.length;
     const available = products.filter((p) => p.availability === AVAILABILITY.AVAILABLE).length;
-    const unavailable = products.filter((p) => p.availability === AVAILABILITY.UNAVAILABLE).length;
-    const outOfStock = products.filter((p) => p.availability === AVAILABILITY.OUT_OF_STOCK).length;
+    const unavailable = products.filter(
+      (p) => p.availability === AVAILABILITY.UNAVAILABLE || p.availability === AVAILABILITY.OUT_OF_STOCK
+    ).length;
+    const hiddenFromWaiter = products.filter((p) => p.waiterVisible === false).length;
     const limited = products.filter((p) => p.availability === AVAILABILITY.LIMITED).length;
-    return { total, available, unavailable, outOfStock, limited };
+    return { total, available, unavailable, hiddenFromWaiter, limited };
   }, [products]);
 
   const filteredProducts = useMemo(() => {
@@ -390,6 +290,9 @@ export default function ProductManagementPage() {
       const catName = p.categoryId?.name || '';
       if (selectedCategory !== 'ALL' && catId !== selectedCategory) return false;
       if (availFilter !== 'ALL' && p.availability !== availFilter) return false;
+      const isWaiterShown = p.waiterVisible !== false;
+      if (waiterVisFilter === 'VISIBLE' && !isWaiterShown) return false;
+      if (waiterVisFilter === 'HIDDEN' && isWaiterShown) return false;
 
       const numericPrice = Number(p.price || 0);
       if (minP !== null && Number.isFinite(minP) && numericPrice < minP) return false;
@@ -418,14 +321,14 @@ export default function ProductManagementPage() {
       if (sortBy === 'newest') return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
       return new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0);
     });
-  }, [products, searchQuery, selectedCategory, availFilter, minPrice, maxPrice, sortBy]);
+  }, [products, searchQuery, selectedCategory, availFilter, waiterVisFilter, minPrice, maxPrice, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / pageSize));
   const safePage = Math.min(page, totalPages);
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery, selectedCategory, availFilter, minPrice, maxPrice, sortBy, pageSize]);
+  }, [searchQuery, selectedCategory, availFilter, waiterVisFilter, minPrice, maxPrice, sortBy, pageSize]);
 
   const paginatedProducts = useMemo(() => {
     const start = (safePage - 1) * pageSize;
@@ -460,71 +363,34 @@ export default function ProductManagementPage() {
     setSelectedIds(new Set(filteredProducts.map((p) => p._id)));
   };
 
-  const openInlineEditor = (product) => {
-    if (expandedId === product._id) {
-      setExpandedId(null);
-      setEditDraft(null);
-      setInlineError('');
-      return;
-    }
-    setExpandedId(product._id);
-    setEditDraft(buildDraftFromProduct(product, categories[0]?._id || ''));
-    setInlineError('');
+  const startInlineNameEdit = (product) => {
+    setInlineNameId(product._id);
+    setInlineNameValue(product.productName || '');
   };
 
-  const handleSaveInline = async () => {
-    if (!expandedId || !editDraft) return;
-    setInlineError('');
+  const cancelInlineNameEdit = () => {
+    setInlineNameId(null);
+    setInlineNameValue('');
+  };
 
-    if (!editDraft.productName.trim()) {
-      setInlineError('Product name is required.');
+  const saveInlineNameEdit = async (product) => {
+    const cleaned = inlineNameValue.trim();
+    if (!cleaned) {
+      showToast('Product name cannot be empty.', 'warning');
       return;
     }
-    if (!editDraft.description.trim()) {
-      setInlineError('Product description is required.');
+    if (cleaned === product.productName) {
+      cancelInlineNameEdit();
       return;
     }
-    if (!editDraft.categoryId) {
-      setInlineError('Please select a category.');
-      return;
-    }
-    const parsedPrice = Number(editDraft.price);
-    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-      setInlineError('Price must be greater than ₹0.');
-      return;
-    }
-
-    const parsedOrder = Number.isFinite(Number(editDraft.displayOrder))
-      ? Math.floor(Number(editDraft.displayOrder))
-      : 0;
-
-    const formData = new FormData();
-    formData.append('productName', editDraft.productName.trim());
-    formData.append('description', editDraft.description.trim());
-    formData.append('categoryId', editDraft.categoryId);
-    formData.append('price', String(parsedPrice));
-    formData.append('displayOrder', String(parsedOrder));
-    formData.append('availability', editDraft.availability);
-    formData.append('isVisible', String(Boolean(editDraft.isVisible)));
-    formData.append('isVeg', String(Boolean(editDraft.isVeg)));
-
-    if (editDraft.selectedFile) {
-      formData.append('image', editDraft.selectedFile);
-    } else if (editDraft.removeImage) {
-      formData.append('removeImage', 'true');
-    } else if (editDraft.imageUrl !== undefined) {
-      formData.append('imageUrl', editDraft.imageUrl.trim());
-    }
-
-    setSavingInline(true);
+    setSavingNameId(product._id);
     try {
-      await updateProduct(expandedId, formData);
-      setExpandedId(null);
-      setEditDraft(null);
+      await updateProduct(product._id, { productName: cleaned });
+      cancelInlineNameEdit();
     } catch (err) {
-      setInlineError(err.message || 'Failed to save product updates.');
+      showToast(err.message || 'Failed to rename product.', 'error');
     } finally {
-      setSavingInline(false);
+      setSavingNameId(null);
     }
   };
 
@@ -532,13 +398,22 @@ export default function ProductManagementPage() {
     setUpdatingAvailId(productId);
     try {
       await setProductAvailability(productId, nextAvail);
-      if (expandedId === productId && editDraft) {
-        setEditDraft((prev) => (prev ? { ...prev, availability: nextAvail } : prev));
-      }
     } catch (err) {
       showToast(err.message || 'Failed to update availability.', 'error');
     } finally {
       setUpdatingAvailId(null);
+    }
+  };
+
+  const handleToggleWaiterVisibility = async (product) => {
+    const nextVal = !(product.waiterVisible !== false);
+    setUpdatingWaiterVisId(product._id);
+    try {
+      await updateProduct(product._id, { waiterVisible: nextVal });
+    } catch (err) {
+      showToast(err.message || 'Failed to update Waiter menu visibility.', 'error');
+    } finally {
+      setUpdatingWaiterVisId(null);
     }
   };
 
@@ -551,6 +426,20 @@ export default function ProductManagementPage() {
       });
     } catch (err) {
       showToast(err.message || 'Bulk availability update failed.', 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkWaiterVisibility = async (nextWaiterVisible) => {
+    if (selectedIds.size === 0) return;
+    setBulkBusy(true);
+    try {
+      await bulkUpdateProducts('update_waiter_visibility', Array.from(selectedIds), {
+        waiterVisible: nextWaiterVisible,
+      });
+    } catch (err) {
+      showToast(err.message || 'Bulk Waiter visibility update failed.', 'error');
     } finally {
       setBulkBusy(false);
     }
@@ -601,10 +490,6 @@ export default function ProductManagementPage() {
     try {
       const targetIds = Array.from(selectedIds);
       await bulkUpdateProducts('archive_delete', targetIds, { confirm: true });
-      if (expandedId && selectedIds.has(expandedId)) {
-        setExpandedId(null);
-        setEditDraft(null);
-      }
       setSelectedIds(new Set());
       setBulkDeleteModalOpen(false);
     } catch (err) {
@@ -623,6 +508,7 @@ export default function ProductManagementPage() {
     setSearchQuery('');
     setSelectedCategory('ALL');
     setAvailFilter('ALL');
+    setWaiterVisFilter('ALL');
     setMinPrice('');
     setMaxPrice('');
     setSortBy('updated_desc');
@@ -649,10 +535,10 @@ export default function ProductManagementPage() {
           <SlidersHorizontal size={18} color="var(--brand-navy)" />
           <div>
             <strong style={{ color: 'var(--brand-navy)', fontSize: '0.95rem' }}>
-              Unified Product Management Dashboard
+              Products Control Center
             </strong>
             <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              Edit names, prices, images, categories, display order, and availability in one screen — synced live with MongoDB Atlas, Dining, Ordering &amp; Availability websites.
+              Manage images, dish names, prices, descriptions, food availability, and Waiter menu visibility in one unified workspace.
             </div>
           </div>
         </div>
@@ -668,9 +554,12 @@ export default function ProductManagementPage() {
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => setCreateModalOpen(true)}
+            onClick={() => {
+              setEditingProduct(null);
+              setFormModalOpen(true);
+            }}
           >
-            <Plus size={15} /> Add New Product
+            <Plus size={15} /> Add Product
           </button>
         </div>
       </div>
@@ -679,8 +568,11 @@ export default function ProductManagementPage() {
       <div className="kpi-grid" style={{ marginBottom: '1rem' }}>
         <button
           type="button"
-          className={`card kpi-card kpi-card--interactive ${availFilter === 'ALL' ? 'kpi-card--selected' : ''}`}
-          onClick={() => setAvailFilter('ALL')}
+          className={`card kpi-card kpi-card--interactive ${availFilter === 'ALL' && waiterVisFilter === 'ALL' ? 'kpi-card--selected' : ''}`}
+          onClick={() => {
+            setAvailFilter('ALL');
+            setWaiterVisFilter('ALL');
+          }}
         >
           <div className="kpi-card__top">
             <span className="kpi-card__label">Total Products</span>
@@ -706,7 +598,7 @@ export default function ProductManagementPage() {
             </span>
           </div>
           <div className="kpi-card__value">{summaryCounts.available}</div>
-          <div className="kpi-card__sub">Ready for ordering</div>
+          <div className="kpi-card__sub">Orderable right now</div>
         </button>
 
         <button
@@ -717,37 +609,37 @@ export default function ProductManagementPage() {
           }
         >
           <div className="kpi-card__top">
-            <span className="kpi-card__label">Unavailable Products</span>
+            <span className="kpi-card__label">Unavailable / Out</span>
             <span className="kpi-card__icon" style={{ background: '#fee2e2', color: '#b91c1c' }}>
               <XCircle size={17} />
             </span>
           </div>
           <div className="kpi-card__value">{summaryCounts.unavailable}</div>
-          <div className="kpi-card__sub">Temporarily disabled</div>
+          <div className="kpi-card__sub">Ordering blocked on backend</div>
         </button>
 
         <button
           type="button"
-          className={`card kpi-card kpi-card--interactive ${availFilter === AVAILABILITY.OUT_OF_STOCK ? 'kpi-card--selected' : ''}`}
+          className={`card kpi-card kpi-card--interactive ${waiterVisFilter === 'HIDDEN' ? 'kpi-card--selected' : ''}`}
           onClick={() =>
-            setAvailFilter((cur) => (cur === AVAILABILITY.OUT_OF_STOCK ? 'ALL' : AVAILABILITY.OUT_OF_STOCK))
+            setWaiterVisFilter((cur) => (cur === 'HIDDEN' ? 'ALL' : 'HIDDEN'))
           }
         >
           <div className="kpi-card__top">
-            <span className="kpi-card__label">Out of Stock Products</span>
-            <span className="kpi-card__icon" style={{ background: '#ffedd5', color: '#c2410c' }}>
-              <AlertTriangle size={17} />
+            <span className="kpi-card__label">Hidden in Waiter Menu</span>
+            <span className="kpi-card__icon" style={{ background: '#e2e8f0', color: '#334155' }}>
+              <EyeOff size={17} />
             </span>
           </div>
-          <div className="kpi-card__value">{summaryCounts.outOfStock}</div>
-          <div className="kpi-card__sub">Blocked until restocked</div>
+          <div className="kpi-card__value">{summaryCounts.hiddenFromWaiter}</div>
+          <div className="kpi-card__sub">Omitted from Waiter APK menu</div>
         </button>
       </div>
 
       {/* Search, Filters & Sort Toolbar */}
       <div className="card product-mgmt-toolbar">
         <div className="product-mgmt-toolbar__row">
-          <div className="search-input-wrap" style={{ flex: '1 1 240px', maxWidth: 'none' }}>
+          <div className="search-input-wrap" style={{ flex: '1 1 220px', maxWidth: 'none' }}>
             <Search size={16} className="search-input-wrap__icon" />
             <input
               type="search"
@@ -760,7 +652,7 @@ export default function ProductManagementPage() {
 
           <select
             className="select-field"
-            style={{ width: 'auto', minWidth: 155 }}
+            style={{ width: 'auto', minWidth: 150 }}
             value={selectedCategory}
             onChange={(e) => setSelectedCategory(e.target.value)}
             aria-label="Filter by category"
@@ -775,12 +667,12 @@ export default function ProductManagementPage() {
 
           <select
             className="select-field"
-            style={{ width: 'auto', minWidth: 155 }}
+            style={{ width: 'auto', minWidth: 145 }}
             value={availFilter}
             onChange={(e) => setAvailFilter(e.target.value)}
             aria-label="Filter by availability"
           >
-            <option value="ALL">All Statuses</option>
+            <option value="ALL">All Availability</option>
             {AVAILABILITY_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
@@ -788,12 +680,24 @@ export default function ProductManagementPage() {
             ))}
           </select>
 
+          <select
+            className="select-field"
+            style={{ width: 'auto', minWidth: 165 }}
+            value={waiterVisFilter}
+            onChange={(e) => setWaiterVisFilter(e.target.value)}
+            aria-label="Filter by Waiter Menu Visibility"
+          >
+            <option value="ALL">Waiter Menu: All</option>
+            <option value="VISIBLE">Waiter Menu: Shown</option>
+            <option value="HIDDEN">Waiter Menu: Hidden</option>
+          </select>
+
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
             <input
               type="number"
               min="0"
               className="input-field"
-              style={{ width: 88, padding: '0.52rem 0.6rem' }}
+              style={{ width: 82, padding: '0.52rem 0.55rem' }}
               placeholder="Min ₹"
               aria-label="Minimum price"
               value={minPrice}
@@ -804,7 +708,7 @@ export default function ProductManagementPage() {
               type="number"
               min="0"
               className="input-field"
-              style={{ width: 88, padding: '0.52rem 0.6rem' }}
+              style={{ width: 82, padding: '0.52rem 0.55rem' }}
               placeholder="Max ₹"
               aria-label="Maximum price"
               value={maxPrice}
@@ -814,7 +718,7 @@ export default function ProductManagementPage() {
 
           <select
             className="select-field"
-            style={{ width: 'auto', minWidth: 180 }}
+            style={{ width: 'auto', minWidth: 170 }}
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
             aria-label="Sort products"
@@ -830,7 +734,7 @@ export default function ProductManagementPage() {
         </div>
       </div>
 
-      {/* Bulk Action Bar (contextual) */}
+      {/* Bulk Action Bar */}
       {selectedIds.size > 0 ? (
         <div className="card product-bulk-bar" role="region" aria-label="Bulk Product Actions">
           <div className="product-bulk-bar__summary">
@@ -842,17 +746,12 @@ export default function ProductManagementPage() {
                 Select all {filteredProducts.length} filtered
               </button>
             ) : null}
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => setSelectedIds(new Set())}
-            >
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectedIds(new Set())}>
               Clear
             </button>
           </div>
 
           <div className="product-bulk-bar__actions">
-            {/* Bulk Availability */}
             <div className="product-bulk-group">
               <select
                 className="select-field"
@@ -877,7 +776,25 @@ export default function ProductManagementPage() {
               </button>
             </div>
 
-            {/* Bulk Price */}
+            <div className="product-bulk-group">
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={bulkBusy}
+                onClick={() => handleBulkWaiterVisibility(true)}
+              >
+                <Eye size={13} /> Show in Waiter Menu
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={bulkBusy}
+                onClick={() => handleBulkWaiterVisibility(false)}
+              >
+                <EyeOff size={13} /> Hide from Waiter Menu
+              </button>
+            </div>
+
             <div className="product-bulk-group">
               <select
                 className="select-field"
@@ -909,7 +826,6 @@ export default function ProductManagementPage() {
               </button>
             </div>
 
-            {/* Bulk Category */}
             <div className="product-bulk-group">
               <select
                 className="select-field"
@@ -934,7 +850,6 @@ export default function ProductManagementPage() {
               </button>
             </div>
 
-            {/* Bulk Archive Delete */}
             <button
               type="button"
               className="btn btn-danger btn-sm"
@@ -947,12 +862,12 @@ export default function ProductManagementPage() {
         </div>
       ) : null}
 
-      {/* Products Empty vs Unified Table & Mobile Cards */}
+      {/* Products List */}
       {filteredProducts.length === 0 ? (
         <EmptyState
           icon={Search}
           title="No matching products"
-          description="Try clearing search/filters or click Add New Product to create a dish."
+          description="Try clearing search/filters or click Add Product to create a dish."
           action={
             <button type="button" className="btn btn-outline" onClick={resetAllFilters}>
               Reset Filters
@@ -978,151 +893,197 @@ export default function ProductManagementPage() {
                     <th>Product &amp; Image</th>
                     <th>Category</th>
                     <th>Price</th>
-                    <th>Availability Status</th>
-                    <th>Display Order</th>
-                    <th>Last Updated</th>
+                    <th>Availability</th>
+                    <th>Waiter Menu Visibility</th>
+                    <th>Updated</th>
                     <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {paginatedProducts.map((product) => {
-                    const isExpanded = expandedId === product._id;
                     const isChecked = selectedIds.has(product._id);
+                    const isEditingName = inlineNameId === product._id;
+                    const isWaiterShown = product.waiterVisible !== false;
                     const thumb = product.imageUrl
                       ? resolveImageUrl(product.imageUrl, API_BASE_URL)
                       : '';
                     return (
-                      <React.Fragment key={product._id}>
-                        <tr className={isExpanded ? 'product-row--editing' : ''}>
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => toggleSelectOne(product._id)}
-                              aria-label={`Select ${product.productName}`}
-                            />
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
-                              <div className="product-thumb-box">
-                                {thumb ? (
-                                  <img
-                                    src={thumb}
-                                    alt={product.productName}
-                                    loading="lazy"
-                                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      <tr key={product._id}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleSelectOne(product._id)}
+                            aria-label={`Select ${product.productName}`}
+                          />
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                            <button
+                              type="button"
+                              className="product-thumb-box product-thumb-trigger"
+                              onClick={() => setQuickImageProduct(product)}
+                              title="Click to upload or replace image"
+                              aria-label={`Edit image for ${product.productName}`}
+                            >
+                              {thumb ? (
+                                <img
+                                  src={thumb}
+                                  alt={product.productName}
+                                  loading="lazy"
+                                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                />
+                              ) : (
+                                <ImageIcon size={18} color="#64748B" />
+                              )}
+                              <span className="product-thumb-overlay">
+                                <Camera size={13} />
+                                Edit
+                              </span>
+                            </button>
+
+                            <div style={{ minWidth: 160 }}>
+                              {isEditingName ? (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+                                  <input
+                                    type="text"
+                                    className="input-field"
+                                    style={{ padding: '0.3rem 0.55rem', fontSize: '0.86rem', minWidth: 150 }}
+                                    value={inlineNameValue}
+                                    onChange={(e) => setInlineNameValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        saveInlineNameEdit(product);
+                                      } else if (e.key === 'Escape') {
+                                        cancelInlineNameEdit();
+                                      }
+                                    }}
+                                    disabled={savingNameId === product._id}
+                                    aria-label="Edit product name"
+                                    autoFocus
                                   />
-                                ) : (
-                                  <ImageIcon size={18} color="#64748B" />
-                                )}
-                              </div>
-                              <div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-success btn-sm"
+                                    disabled={savingNameId === product._id}
+                                    onClick={() => saveInlineNameEdit(product)}
+                                    aria-label="Save product name"
+                                  >
+                                    <Check size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    disabled={savingNameId === product._id}
+                                    onClick={cancelInlineNameEdit}
+                                    aria-label="Cancel product name edit"
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                                   <DietIndicator isVeg={product.isVeg} />
                                   <strong style={{ color: 'var(--brand-navy)' }}>
                                     {product.productName}
                                   </strong>
-                                  {product.isVisible === false ? (
-                                    <span className="badge badge-silver" style={{ fontSize: '0.66rem' }}>
-                                      Hidden
-                                    </span>
-                                  ) : null}
+                                  <button
+                                    type="button"
+                                    className="product-name-pencil-btn"
+                                    onClick={() => startInlineNameEdit(product)}
+                                    title="Edit product name inline"
+                                    aria-label={`Edit name for ${product.productName}`}
+                                  >
+                                    <Pencil size={13} />
+                                  </button>
                                   {product.hasActiveOffer ? (
                                     <span className="badge badge-navy" style={{ fontSize: '0.66rem' }}>
                                       Offer: {formatCurrency(product.effectivePrice)}
                                     </span>
                                   ) : null}
                                 </div>
-                                <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
-                                  <code>{product.productId}</code>
-                                </div>
+                              )}
+                              <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+                                <code>{product.productId}</code>
+                                {product.isVisible === false ? ' • Hidden on public site' : ''}
                               </div>
                             </div>
-                          </td>
-                          <td>
-                            <span className="badge badge-navy">{product.categoryId?.name || '—'}</span>
-                          </td>
-                          <td>
-                            <strong style={{ color: 'var(--brand-navy)' }}>
-                              {formatCurrency(product.price)}
-                            </strong>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                              <AvailabilityBadge availability={product.availability} />
-                              <select
-                                className="select-field"
-                                style={{ width: 'auto', minWidth: 122, padding: '0.28rem 0.45rem', fontSize: '0.76rem' }}
-                                value={product.availability}
-                                disabled={updatingAvailId === product._id}
-                                onChange={(e) => handleQuickAvailability(product._id, e.target.value)}
-                                aria-label={`Change availability for ${product.productName}`}
-                              >
-                                {AVAILABILITY_OPTIONS.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          </td>
-                          <td>
-                            <span className="badge badge-silver" style={{ fontWeight: 700 }}>
-                              #{Number(product.displayOrder ?? 0)}
-                            </span>
-                          </td>
-                          <td>
-                            <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--brand-navy)' }}>
-                              {formatRelativeTime(product.updatedAt)}
-                            </div>
-                            <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
-                              {formatOrderDateTime(product.updatedAt)}
-                            </div>
-                          </td>
-                          <td style={{ textAlign: 'right' }}>
-                            <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
-                              <button
-                                type="button"
-                                className={`btn btn-sm ${isExpanded ? 'btn-primary' : 'btn-outline'}`}
-                                onClick={() => openInlineEditor(product)}
-                              >
-                                <Pencil size={13} /> {isExpanded ? 'Editing' : 'Edit'}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-danger btn-sm"
-                                onClick={() => setDeletingProduct(product)}
-                                aria-label={`Delete ${product.productName}`}
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-
-                        {isExpanded ? (
-                          <tr>
-                            <td colSpan={8} style={{ padding: 0, background: 'var(--bg-primary)' }}>
-                              <ProductInlineEditor
-                                product={product}
-                                draft={editDraft}
-                                categories={categories}
-                                saving={savingInline}
-                                errorMsg={inlineError}
-                                onChangeDraft={(patch) =>
-                                  setEditDraft((prev) => (prev ? { ...prev, ...patch } : prev))
-                                }
-                                onSave={handleSaveInline}
-                                onCancel={() => {
-                                  setExpandedId(null);
-                                  setEditDraft(null);
-                                  setInlineError('');
-                                }}
-                              />
-                            </td>
-                          </tr>
-                        ) : null}
-                      </React.Fragment>
+                          </div>
+                        </td>
+                        <td>
+                          <span className="badge badge-navy">{product.categoryId?.name || '—'}</span>
+                        </td>
+                        <td>
+                          <strong style={{ color: 'var(--brand-navy)' }}>
+                            {formatCurrency(product.price)}
+                          </strong>
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <AvailabilityBadge availability={product.availability} />
+                            <select
+                              className="select-field"
+                              style={{ width: 'auto', minWidth: 118, padding: '0.26rem 0.45rem', fontSize: '0.76rem' }}
+                              value={product.availability}
+                              disabled={updatingAvailId === product._id}
+                              onChange={(e) => handleQuickAvailability(product._id, e.target.value)}
+                              aria-label={`Change availability for ${product.productName}`}
+                            >
+                              {AVAILABILITY_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            disabled={updatingWaiterVisId === product._id}
+                            className={`visibility-pill-btn ${
+                              isWaiterShown ? 'visibility-pill-btn--shown' : 'visibility-pill-btn--hidden'
+                            }`}
+                            onClick={() => handleToggleWaiterVisibility(product)}
+                            title="Click to toggle Waiter APK menu visibility"
+                            aria-label={`Waiter menu visibility for ${product.productName}: ${isWaiterShown ? 'Shown' : 'Hidden'}`}
+                          >
+                            {isWaiterShown ? <Eye size={13} /> : <EyeOff size={13} />}
+                            {isWaiterShown ? 'Shown in Waiter Menu' : 'Hidden from Waiter Menu'}
+                          </button>
+                        </td>
+                        <td>
+                          <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--brand-navy)' }}>
+                            {formatRelativeTime(product.updatedAt)}
+                          </div>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                            {formatOrderDateTime(product.updatedAt)}
+                          </div>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => {
+                                setEditingProduct(product);
+                                setFormModalOpen(true);
+                              }}
+                            >
+                              <Pencil size={13} /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => setDeletingProduct(product)}
+                              aria-label={`Delete ${product.productName}`}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
                     );
                   })}
                 </tbody>
@@ -1130,15 +1091,11 @@ export default function ProductManagementPage() {
             </div>
           </div>
 
-          {/* Mobile Responsive Card View (< 920px, zero horizontal scroll) */}
+          {/* Mobile Responsive Card View */}
           <div className="product-mobile-list">
             <div className="card" style={{ padding: '0.65rem 0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: '0.84rem', fontWeight: 600 }}>
-                <input
-                  type="checkbox"
-                  checked={allOnPageSelected}
-                  onChange={toggleSelectPage}
-                />
+                <input type="checkbox" checked={allOnPageSelected} onChange={toggleSelectPage} />
                 Select Page ({paginatedProducts.length})
               </label>
               <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
@@ -1147,8 +1104,9 @@ export default function ProductManagementPage() {
             </div>
 
             {paginatedProducts.map((product) => {
-              const isExpanded = expandedId === product._id;
               const isChecked = selectedIds.has(product._id);
+              const isEditingName = inlineNameId === product._id;
+              const isWaiterShown = product.waiterVisible !== false;
               const thumb = product.imageUrl
                 ? resolveImageUrl(product.imageUrl, API_BASE_URL)
                 : '';
@@ -1162,7 +1120,12 @@ export default function ProductManagementPage() {
                       onChange={() => toggleSelectOne(product._id)}
                       aria-label={`Select ${product.productName}`}
                     />
-                    <div className="product-thumb-box">
+                    <button
+                      type="button"
+                      className="product-thumb-box product-thumb-trigger"
+                      onClick={() => setQuickImageProduct(product)}
+                      aria-label={`Edit image for ${product.productName}`}
+                    >
                       {thumb ? (
                         <img
                           src={thumb}
@@ -1173,19 +1136,71 @@ export default function ProductManagementPage() {
                       ) : (
                         <ImageIcon size={18} color="#64748B" />
                       )}
-                    </div>
+                      <span className="product-thumb-overlay">
+                        <Camera size={12} />
+                        Edit
+                      </span>
+                    </button>
+
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <DietIndicator isVeg={product.isVeg} />
-                        <strong style={{ color: 'var(--brand-navy)', fontSize: '0.94rem' }}>
-                          {product.productName}
-                        </strong>
+                      {isEditingName ? (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <input
+                            type="text"
+                            className="input-field"
+                            style={{ padding: '0.3rem 0.5rem', fontSize: '0.86rem' }}
+                            value={inlineNameValue}
+                            onChange={(e) => setInlineNameValue(e.target.value)}
+                            disabled={savingNameId === product._id}
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-success btn-sm"
+                            disabled={savingNameId === product._id}
+                            onClick={() => saveInlineNameEdit(product)}
+                          >
+                            <Check size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={cancelInlineNameEdit}
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                          <DietIndicator isVeg={product.isVeg} />
+                          <strong style={{ color: 'var(--brand-navy)', fontSize: '0.94rem' }}>
+                            {product.productName}
+                          </strong>
+                          <button
+                            type="button"
+                            className="product-name-pencil-btn"
+                            onClick={() => startInlineNameEdit(product)}
+                            aria-label={`Edit name for ${product.productName}`}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                        </div>
+                      )}
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+                        {product.categoryId?.name || '—'} • <strong>{formatCurrency(product.price)}</strong>
                       </div>
-                      <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                        {product.categoryId?.name || '—'} • <strong>{formatCurrency(product.price)}</strong> • Order #{Number(product.displayOrder ?? 0)}
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                        Updated {formatRelativeTime(product.updatedAt)}
+                      <div style={{ marginTop: 5 }}>
+                        <button
+                          type="button"
+                          disabled={updatingWaiterVisId === product._id}
+                          className={`visibility-pill-btn ${
+                            isWaiterShown ? 'visibility-pill-btn--shown' : 'visibility-pill-btn--hidden'
+                          }`}
+                          onClick={() => handleToggleWaiterVisibility(product)}
+                        >
+                          {isWaiterShown ? <Eye size={12} /> : <EyeOff size={12} />}
+                          {isWaiterShown ? 'Shown in Waiter Menu' : 'Hidden from Waiter Menu'}
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1198,6 +1213,7 @@ export default function ProductManagementPage() {
                       value={product.availability}
                       disabled={updatingAvailId === product._id}
                       onChange={(e) => handleQuickAvailability(product._id, e.target.value)}
+                      aria-label={`Change availability for ${product.productName}`}
                     >
                       {AVAILABILITY_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -1207,10 +1223,13 @@ export default function ProductManagementPage() {
                     </select>
                     <button
                       type="button"
-                      className={`btn btn-sm ${isExpanded ? 'btn-primary' : 'btn-outline'}`}
-                      onClick={() => openInlineEditor(product)}
+                      className="btn btn-outline btn-sm"
+                      onClick={() => {
+                        setEditingProduct(product);
+                        setFormModalOpen(true);
+                      }}
                     >
-                      <Pencil size={13} /> {isExpanded ? 'Close' : 'Edit'}
+                      <Pencil size={13} /> Edit
                     </button>
                     <button
                       type="button"
@@ -1220,27 +1239,6 @@ export default function ProductManagementPage() {
                       <Trash2 size={13} />
                     </button>
                   </div>
-
-                  {isExpanded ? (
-                    <div style={{ marginTop: '0.75rem' }}>
-                      <ProductInlineEditor
-                        product={product}
-                        draft={editDraft}
-                        categories={categories}
-                        saving={savingInline}
-                        errorMsg={inlineError}
-                        onChangeDraft={(patch) =>
-                          setEditDraft((prev) => (prev ? { ...prev, ...patch } : prev))
-                        }
-                        onSave={handleSaveInline}
-                        onCancel={() => {
-                          setExpandedId(null);
-                          setEditDraft(null);
-                          setInlineError('');
-                        }}
-                      />
-                    </div>
-                  ) : null}
                 </article>
               );
             })}
@@ -1295,16 +1293,31 @@ export default function ProductManagementPage() {
         </>
       )}
 
-      {/* Create New Product Modal */}
+      {/* Complete Add / Edit Product Modal */}
       <ProductFormModal
-        open={createModalOpen}
-        initialProduct={null}
+        open={formModalOpen}
+        initialProduct={editingProduct}
         categories={categories}
         onSave={async (formData) => {
-          await createProduct(formData);
-          setCreateModalOpen(false);
+          if (editingProduct) {
+            await updateProduct(editingProduct._id, formData);
+          } else {
+            await createProduct(formData);
+          }
+          setFormModalOpen(false);
+          setEditingProduct(null);
         }}
-        onClose={() => setCreateModalOpen(false)}
+        onClose={() => {
+          setFormModalOpen(false);
+          setEditingProduct(null);
+        }}
+      />
+
+      {/* Quick Image Upload/Replace Modal */}
+      <ProductImageQuickModal
+        product={quickImageProduct}
+        onSave={updateProduct}
+        onClose={() => setQuickImageProduct(null)}
       />
 
       {/* Single Archive / Delete Confirmation */}
@@ -1323,10 +1336,6 @@ export default function ProductManagementPage() {
           setDeletingSingle(true);
           try {
             await deleteProduct(deletingProduct._id);
-            if (expandedId === deletingProduct._id) {
-              setExpandedId(null);
-              setEditDraft(null);
-            }
             setDeletingProduct(null);
           } finally {
             setDeletingSingle(false);

@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import { env, isOriginAllowed } from '../config/env.js';
 import {
   cacheGetJson,
+  cacheInvalidate,
   cacheSetJson,
   createSocketIoRedisAdapter,
 } from '../config/redis.js';
@@ -178,7 +179,26 @@ export function hasConnectedRoleSockets(role) {
   return Boolean(room && room.size > 0);
 }
 
+function autoInvalidateForSocketEvent(eventName) {
+  const name = String(eventName || '');
+  if (!name) return;
+  if (name.startsWith('order') || name.startsWith('new_order') || name.startsWith('kitchen:')) {
+    cacheInvalidate('orders:admin:*', 'orders:kitchen:*', 'tables:admin:*', 'tables:monitoring:*', 'waiter:dashboard:*').catch(() => {});
+  } else if (name.startsWith('table:') || name.startsWith('waiter:')) {
+    const includeAuth = name === 'table:updated' || name === 'waiter:table:closed' || name === 'waiter:assignment:changed';
+    cacheInvalidate(
+      'tables:admin:*',
+      'tables:monitoring:*',
+      'waiter:dashboard:*',
+      ...(includeAuth ? ['waiter:authorized:*'] : [])
+    ).catch(() => {});
+  } else if (name.startsWith('notification:')) {
+    cacheInvalidate('notifications:*', 'waiter:dashboard:*').catch(() => {});
+  }
+}
+
 export function emitRealtimeEvent(eventName, payload = {}) {
+  autoInvalidateForSocketEvent(eventName);
   if (!ioInstance) return;
   const nowIso = new Date().toISOString();
   ioInstance.emit(eventName, {
@@ -189,6 +209,7 @@ export function emitRealtimeEvent(eventName, payload = {}) {
 }
 
 export function emitRoleEvent(roles, eventName, payload = {}) {
+  autoInvalidateForSocketEvent(eventName);
   if (!ioInstance) return;
   const targetRoles = Array.isArray(roles) ? roles : [roles];
   const nowIso = new Date().toISOString();
@@ -222,6 +243,7 @@ export function emitOrderRoomEvent(orderOrIdentifiers, eventName, payload = {}) 
 }
 
 export function emitWaiterEvent(waiterUserId, eventName, payload = {}) {
+  autoInvalidateForSocketEvent(eventName);
   if (!ioInstance || !waiterUserId) return;
   const nowIso = new Date().toISOString();
   ioInstance.to(`waiter:${String(waiterUserId)}`).emit(eventName, {

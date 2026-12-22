@@ -31,9 +31,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -99,11 +101,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.althaffoodcourt.waiter.BuildConfig
 import com.althaffoodcourt.waiter.R
+import com.althaffoodcourt.waiter.data.BillGroupSummary
 import com.althaffoodcourt.waiter.data.MenuProduct
+import com.althaffoodcourt.waiter.data.SeatInfo
 import com.althaffoodcourt.waiter.data.ServerHealthInfo
 import com.althaffoodcourt.waiter.data.ServerTimeUtils
 import com.althaffoodcourt.waiter.data.SocketConnState
 import com.althaffoodcourt.waiter.data.TableCardInfo
+import com.althaffoodcourt.waiter.data.TableSessionSummary
 import com.althaffoodcourt.waiter.data.WaiterOrder
 import com.althaffoodcourt.waiter.ui.theme.AlthafColors
 
@@ -549,6 +554,65 @@ fun WaiterMainShell(
             }
         }
     }
+
+    if (state.showReleaseDialog && state.selectedTableNumber != null) {
+        val tblCard = state.tables.find { it.tableNumber == state.selectedTableNumber }
+        val pendingAmt = state.selectedTableSession?.pendingAmount
+            ?: tblCard?.currentSession?.pendingAmount
+            ?: (tblCard?.activeOrders ?: emptyList()).sumOf { it.totalAmount }
+        ReleaseTablePendingDialog(
+            tableNumber = state.selectedTableNumber,
+            pendingAmount = pendingAmt,
+            releasing = state.releasingTable,
+            errorText = state.releaseError,
+            onDismiss = { vm.openReleasePendingDialog(false) },
+            onConfirm = { password, reason ->
+                vm.submitReleaseWithPendingPayment(state.selectedTableNumber, password, reason)
+            },
+        )
+    }
+
+    state.cancelTargetOrder?.let { targetOrd ->
+        CancelOrderReasonDialog(
+            order = targetOrd,
+            inFlight = targetOrd.id in state.inFlightCancelIds,
+            onDismiss = { vm.requestCancelOrder(null) },
+            onConfirm = { reason ->
+                vm.cancelOrder(targetOrd.id, targetOrd.orderCode, reason)
+            },
+        )
+    }
+
+    if (state.showCreateBillGroupDialog && state.selectedTableNumber != null) {
+        val tblCard = state.tables.find { it.tableNumber == state.selectedTableNumber }
+        val seats = tblCard?.seats?.ifEmpty { null } ?: state.selectedTableSeats
+        val seatCount = tblCard?.seatCount ?: state.selectedTableSeatCount
+        CreateBillGroupDialog(
+            tableNumber = state.selectedTableNumber,
+            seatCount = seatCount,
+            seats = seats,
+            creating = state.creatingBillGroup,
+            errorText = state.billGroupError,
+            onDismiss = { vm.openCreateBillGroupDialog(false) },
+            onCreate = { pickedSeats, name, openMenuAfter ->
+                vm.createBillGroup(pickedSeats, name, openMenuAfter)
+            },
+        )
+    }
+
+    state.moveSeatSource?.let { srcSeat ->
+        val tblCard = state.tables.find { it.tableNumber == state.selectedTableNumber }
+        val groups = (tblCard?.billGroups?.ifEmpty { null } ?: state.selectedTableBillGroups)
+            .filter { it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING") && it.id != srcSeat.billGroup }
+        MoveSeatConfirmDialog(
+            seat = srcSeat,
+            targetGroups = groups,
+            moving = state.movingSeat,
+            errorText = state.billGroupError,
+            onDismiss = { vm.openMoveSeatDialog(null) },
+            onConfirm = { targetId -> vm.confirmMoveSeat(targetId) },
+        )
+    }
 }
 
 @Composable
@@ -722,21 +786,26 @@ private fun TableGridCard(
             }
             Spacer(modifier = Modifier.height(6.dp))
 
+            val isPayPending = table.currentStatus == "PAYMENT_PENDING" || table.currentSession?.status == "PAYMENT_PENDING"
             val statusLabel = when {
                 hasReadyItems -> "ITEM READY"
-                table.isAssignedToMe && table.activeOrders.isNotEmpty() -> "${table.activeOrders.size} ACTIVE"
-                table.isAssignedToMe -> "SELECTED (MINE)"
-                ownedByOther -> table.assignedWaiterName ?: "OCCUPIED"
+                isPayPending -> "PAYMENT PENDING"
+                table.isAssignedToMe && table.activeOrders.isNotEmpty() -> "OCCUPIED (${table.activeOrders.size})"
+                table.isAssignedToMe -> "OCCUPIED (MINE)"
+                ownedByOther -> "${table.assignedWaiterName ?: "OCCUPIED"}"
+                table.currentStatus == "OCCUPIED" -> "OCCUPIED"
                 else -> "AVAILABLE"
             }
             val badgeBg = when {
                 hasReadyItems -> AlthafColors.EmeraldBg
+                isPayPending -> AlthafColors.AmberBg
                 table.isAssignedToMe -> AlthafColors.SkyBg
                 ownedByOther -> Color(0xFFE2E8F0)
                 else -> AlthafColors.EmeraldBg
             }
             val badgeFg = when {
                 hasReadyItems -> AlthafColors.Emerald
+                isPayPending -> AlthafColors.Amber
                 table.isAssignedToMe -> AlthafColors.Sky
                 ownedByOther -> AlthafColors.TextSecondary
                 else -> AlthafColors.Emerald
@@ -752,6 +821,19 @@ private fun TableGridCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+
+            if (table.releasedPendingCount > 0) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Surface(color = AlthafColors.CrimsonBg, shape = RoundedCornerShape(5.dp)) {
+                    Text(
+                        text = "${table.releasedPendingCount} Prev. Unpaid",
+                        color = AlthafColors.Crimson,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -805,7 +887,28 @@ fun WaiterMenuOrderScreen(
         return
     }
 
+    val tblNum = state.selectedTableNumber ?: return
     var showOptionalCustomer by remember { mutableStateOf(false) }
+
+    val tableCard = state.tables.find { it.tableNumber == tblNum }
+    val liveSession = tableCard?.currentSession ?: state.selectedTableSession
+    val liveBillGroups = (tableCard?.billGroups?.ifEmpty { null } ?: state.selectedTableBillGroups)
+    val openBillGroups = liveBillGroups.filter {
+        it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING")
+    }
+    val liveSeats = (tableCard?.seats?.ifEmpty { null } ?: state.selectedTableSeats)
+    val seatCount = tableCard?.seatCount ?: state.selectedTableSeatCount
+
+    val sessionOrders = remember(tableCard, state.myOrders, tblNum, liveSession) {
+        val fromCard = tableCard?.activeOrders.orEmpty()
+        val fromMine = state.myOrders.filter { o ->
+            o.tableNumber == tblNum &&
+                o.orderStatus !in listOf("CANCELLED", "REJECTED") &&
+                (liveSession == null || o.tableSession == null || o.tableSession == liveSession.id)
+        }
+        if (fromCard.isNotEmpty()) fromCard else fromMine
+    }
+    val hasActiveSessionView = sessionOrders.isNotEmpty() || liveSession != null || liveBillGroups.isNotEmpty()
 
     val filteredProducts = remember(state.products, state.selectedCategoryId, state.menuSearch) {
         val q = state.menuSearch.trim().lowercase()
@@ -819,22 +922,125 @@ fun WaiterMenuOrderScreen(
     val cartItemsCount = state.cart.values.sumOf { it.quantity }
     val cartSubtotal = state.cart.values.sumOf { it.product.effectivePrice * it.quantity }
 
+    if (!state.showAddFoodMenu && hasActiveSessionView) {
+        ActiveTableSessionView(
+            tableNumber = tblNum,
+            tableStatus = tableCard?.currentStatus ?: state.selectedTableStatus,
+            seatCount = seatCount,
+            seats = liveSeats,
+            billGroups = liveBillGroups,
+            session = liveSession,
+            orders = sessionOrders,
+            state = state,
+            vm = vm,
+        )
+        return
+    }
+
+    val selectedBg = openBillGroups.find { it.id == state.selectedBillGroupId }
+        ?: if (openBillGroups.size == 1) openBillGroups.firstOrNull() else null
+
     Column(modifier = Modifier.fillMaxSize()) {
         // Table Selector Header
         Surface(color = Color.White, border = BorderStroke(1.dp, AlthafColors.Border)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column {
-                    Text("Creating Order For", fontSize = 11.sp, color = AlthafColors.TextSecondary)
-                    Text("TABLE 0${state.selectedTableNumber}", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = AlthafColors.NavyPrimary)
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (selectedBg != null) {
+                                "Ordering For: ${selectedBg.groupName} (${selectedBg.seatLabels.joinToString(", ")})"
+                            } else if (hasActiveSessionView) {
+                                "Select Customer Bill Group Below"
+                            } else {
+                                "New Customer Order • Select Seat(s)"
+                            },
+                            fontSize = 11.sp,
+                            color = if (selectedBg != null) AlthafColors.Emerald else AlthafColors.Crimson,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "TABLE 0$tblNum${if (liveSession != null) " • ${liveSession.sessionCode}" else ""}",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = AlthafColors.NavyPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (hasActiveSessionView) {
+                            OutlinedButton(onClick = { vm.closeAddFoodMenu() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Bills", fontSize = 12.sp)
+                            }
+                        }
+                        OutlinedButton(onClick = { vm.selectTab(WaiterTab.TABLES) }) {
+                            Text("Tables", fontSize = 12.sp)
+                        }
+                    }
                 }
-                OutlinedButton(onClick = { vm.selectTab(WaiterTab.TABLES) }) {
-                    Text("Switch Table", fontSize = 12.sp)
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (openBillGroups.isNotEmpty()) {
+                        openBillGroups.forEach { bg ->
+                            val isSelected = selectedBg?.id == bg.id
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { vm.selectBillGroupForOrder(bg.id) },
+                                label = {
+                                    Text(
+                                        "${bg.groupName} (${bg.seatIds.joinToString("+")})",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AlthafColors.NavyPrimary,
+                                    selectedLabelColor = Color.White,
+                                ),
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { vm.openCreateBillGroupDialog(true) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("New Bill", fontSize = 11.sp)
+                        }
+                    } else {
+                        for (i in 1..seatCount) {
+                            val sId = "S$i"
+                            val checked = sId in state.selectedFirstBillSeatIds
+                            FilterChip(
+                                selected = checked,
+                                onClick = { vm.toggleFirstBillSeat(sId) },
+                                label = { Text("Seat $i", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AlthafColors.NavyPrimary,
+                                    selectedLabelColor = Color.White,
+                                ),
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { vm.openCreateBillGroupDialog(true) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text("Split Bills", fontSize = 11.sp)
+                        }
+                    }
                 }
             }
         }
@@ -986,7 +1192,7 @@ fun WaiterMenuOrderScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "$cartItemsCount item(s) • Table 0${state.selectedTableNumber}",
+                            text = "$cartItemsCount item(s) • Table 0$tblNum${if (selectedBg != null) " (${selectedBg.groupName})" else ""}",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
@@ -1139,7 +1345,7 @@ fun WaiterOrdersScreen(
                 inFlightServeKeys = state.inFlightServeKeys,
                 inFlightCancel = order.id in state.inFlightCancelIds,
                 onMarkServed = { itemId, itemName -> vm.markItemServed(order.id, itemId, itemName) },
-                onCancel = { vm.cancelOrder(order.id, order.orderCode) },
+                onCancel = { vm.requestCancelOrder(order) },
             )
         }
     }
@@ -1195,6 +1401,18 @@ private fun WaiterOrderCard(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    if (order.billGroupName.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(color = AlthafColors.SkyBg, shape = RoundedCornerShape(6.dp)) {
+                            Text(
+                                text = "${order.billGroupName}${if (order.seatIds.isNotEmpty()) " (${order.seatIds.joinToString("+")})" else ""}",
+                                color = AlthafColors.Sky,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                             )
                         }
                     }
@@ -1426,4 +1644,562 @@ private fun WaiterOrderTimerStrip(
             color = AlthafColors.NavyPrimary,
         )
     }
+}
+
+@Composable
+private fun ActiveTableSessionView(
+    tableNumber: Int,
+    tableStatus: String,
+    seatCount: Int,
+    seats: List<SeatInfo>,
+    billGroups: List<BillGroupSummary>,
+    session: TableSessionSummary?,
+    orders: List<WaiterOrder>,
+    state: WaiterUiState,
+    vm: WaiterViewModel,
+) {
+    val activeOrders = orders.filter { it.orderStatus !in listOf("CANCELLED", "REJECTED") }
+    val sessionBillTotal = session?.totalAmount?.takeIf { it > 0.0 }
+        ?: activeOrders.sumOf { it.totalAmount }
+    val tickMs by vm.tickerFlow.collectAsState()
+    val openedElapsedMs = ServerTimeUtils.elapsedBetween(
+        session?.openedAt ?: activeOrders.minByOrNull { it.createdAt ?: "" }?.createdAt,
+        null,
+        tickMs + state.serverClockOffsetMs,
+    )
+
+    val displaySeats = seats.ifEmpty {
+        (1..seatCount).map { i ->
+            SeatInfo("S$i", i, "Seat $i", "AVAILABLE", null, null, "", "")
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(color = Color.White, border = BorderStroke(1.dp, AlthafColors.Border)) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "TABLE 0$tableNumber",
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = AlthafColors.NavyPrimary,
+                            )
+                            val isPayPending = tableStatus == "PAYMENT_PENDING" || session?.status == "PAYMENT_PENDING"
+                            Surface(
+                                color = if (isPayPending) AlthafColors.AmberBg else AlthafColors.SkyBg,
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = if (isPayPending) "PAYMENT PENDING" else "OCCUPIED",
+                                    color = if (isPayPending) AlthafColors.Amber else AlthafColors.Sky,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "${session?.sessionCode ?: "Active Session"} • $seatCount Seats • Duration ${ServerTimeUtils.formatDurationMs(openedElapsedMs)}",
+                            fontSize = 12.sp,
+                            color = AlthafColors.TextSecondary,
+                        )
+                    }
+                    OutlinedButton(onClick = { vm.selectTab(WaiterTab.TABLES) }) {
+                        Text("Tables", fontSize = 12.sp)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    displaySeats.forEach { s ->
+                        val occupied = s.status == "OCCUPIED"
+                        Surface(
+                            color = if (occupied) AlthafColors.SkyBg else AlthafColors.EmeraldBg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (occupied) AlthafColors.Sky else AlthafColors.Emerald),
+                            modifier = Modifier.clickable {
+                                if (occupied && billGroups.count { it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING") } >= 2) {
+                                    vm.openMoveSeatDialog(s)
+                                } else if (!occupied) {
+                                    vm.openCreateBillGroupDialog(true)
+                                }
+                            },
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                                Text(s.label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AlthafColors.TextPrimary)
+                                Text(
+                                    text = if (occupied) s.groupName.ifBlank { "Assigned" } else "Free",
+                                    fontSize = 9.sp,
+                                    color = if (occupied) AlthafColors.Sky else AlthafColors.Emerald,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = AlthafColors.NavyPrimary,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column {
+                            Text("Table Session Total (${billGroups.size.coerceAtLeast(1)} Bill Group${if (billGroups.size == 1) "" else "s"})", fontSize = 11.sp, color = AlthafColors.Silver)
+                            Text(
+                                text = "${activeOrders.size} order(s) • ₹${sessionBillTotal.toInt()}",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                            )
+                        }
+                        if (session != null && session.pendingAmount > 0.0) {
+                            Surface(color = AlthafColors.Amber, shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    text = "Due: ₹${session.pendingAmount.toInt()}",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { vm.openCreateBillGroupDialog(true) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.NavyPrimary),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("New Bill Group", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { vm.openReleasePendingDialog(true) },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AlthafColors.Crimson),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = AlthafColors.Crimson, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            "Release Table",
+                            color = AlthafColors.Crimson,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (billGroups.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(billGroups, key = { it.id }) { bg ->
+                    val isPaid = bg.paymentStatus == "PAID" || bg.status == "PAID" || bg.status == "CLOSED"
+                    val bgOrders = if (bg.orders.isNotEmpty()) bg.orders else activeOrders.filter { it.billGroup == bg.id || it.billGroupId == bg.billGroupId }
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = if (isPaid) Color(0xFFF8FAFC) else Color.White),
+                        border = BorderStroke(2.dp, if (isPaid) AlthafColors.Emerald else AlthafColors.NavyPrimary),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${bg.groupName} • ₹${bg.totalAmount.toInt()}",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = AlthafColors.NavyPrimary,
+                                    )
+                                    Text(
+                                        text = bg.seatLabels.joinToString(", "),
+                                        fontSize = 12.sp,
+                                        color = AlthafColors.TextSecondary,
+                                    )
+                                }
+                                Surface(
+                                    color = if (isPaid) AlthafColors.EmeraldBg else AlthafColors.AmberBg,
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = if (isPaid) "PAID" else "PENDING",
+                                        color = if (isPaid) AlthafColors.Emerald else AlthafColors.Amber,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+
+                            if (!isPaid) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Button(
+                                    onClick = { vm.openAddFoodMenu(bg.id) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.Emerald),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Add Food to ${bg.groupName}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            }
+
+                            if (bgOrders.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    bgOrders.forEach { order ->
+                                        WaiterOrderCard(
+                                            order = order,
+                                            tickerFlow = vm.tickerFlow,
+                                            serverClockOffsetMs = state.serverClockOffsetMs,
+                                            delayThresholdMin = state.servingDelayThresholdMinutes,
+                                            inFlightServeKeys = state.inFlightServeKeys,
+                                            inFlightCancel = order.id in state.inFlightCancelIds,
+                                            onMarkServed = { itemId, itemName -> vm.markItemServed(order.id, itemId, itemName) },
+                                            onCancel = { vm.requestCancelOrder(order) },
+                                        )
+                                    }
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text("No orders placed for ${bg.groupName} yet.", fontSize = 12.sp, color = AlthafColors.TextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (activeOrders.isEmpty()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                    Text("Session Opened — No Orders Yet", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Button(
+                        onClick = { vm.openAddFoodMenu(null) },
+                        colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.NavyPrimary),
+                    ) {
+                        Text("Add First Food Order")
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(activeOrders, key = { it.id }) { order ->
+                    WaiterOrderCard(
+                        order = order,
+                        tickerFlow = vm.tickerFlow,
+                        serverClockOffsetMs = state.serverClockOffsetMs,
+                        delayThresholdMin = state.servingDelayThresholdMinutes,
+                        inFlightServeKeys = state.inFlightServeKeys,
+                        inFlightCancel = order.id in state.inFlightCancelIds,
+                        onMarkServed = { itemId, itemName -> vm.markItemServed(order.id, itemId, itemName) },
+                        onCancel = { vm.requestCancelOrder(order) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateBillGroupDialog(
+    tableNumber: Int,
+    seatCount: Int,
+    seats: List<SeatInfo>,
+    creating: Boolean,
+    errorText: String?,
+    onDismiss: () -> Unit,
+    onCreate: (List<String>, String, Boolean) -> Unit,
+) {
+    val seatList = seats.ifEmpty {
+        (1..seatCount).map { i -> SeatInfo("S$i", i, "Seat $i", "AVAILABLE", null, null, "", "") }
+    }
+    var pickedSeats by remember { mutableStateOf(setOf<String>()) }
+    var groupName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!creating) onDismiss() },
+        title = { Text("New Customer / Bill Group (Table 0$tableNumber)", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Select available seat(s) to share or keep separate on this bill:", fontSize = 12.sp, color = AlthafColors.TextSecondary)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    seatList.forEach { s ->
+                        val occupied = s.status == "OCCUPIED"
+                        val selected = s.seatId in pickedSeats
+                        FilterChip(
+                            selected = selected,
+                            enabled = !occupied && !creating,
+                            onClick = {
+                                pickedSeats = if (selected) pickedSeats - s.seatId else pickedSeats + s.seatId
+                            },
+                            label = {
+                                Text(if (occupied) "${s.label} (${s.groupName})" else s.label, fontSize = 11.sp)
+                            },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = groupName,
+                    onValueChange = { groupName = it },
+                    label = { Text("Group Label (Optional, auto: Bill A/B/C)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!errorText.isNullOrBlank()) {
+                    Text(errorText, color = AlthafColors.Crimson, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreate(pickedSeats.toList(), groupName, true) },
+                enabled = !creating && pickedSeats.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.Emerald),
+            ) {
+                Text(if (creating) "Creating..." else "Create & Order", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !creating) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun MoveSeatConfirmDialog(
+    seat: SeatInfo,
+    targetGroups: List<BillGroupSummary>,
+    moving: Boolean,
+    errorText: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var pickedTargetId by remember { mutableStateOf(targetGroups.firstOrNull()?.id ?: "") }
+
+    AlertDialog(
+        onDismissRequest = { if (!moving) onDismiss() },
+        title = { Text("Move ${seat.label} to Another Bill", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Confirm moving ${seat.label} from ${seat.groupName}. Previously sent kitchen items retain their preparation history.",
+                    fontSize = 12.sp,
+                    color = AlthafColors.TextSecondary,
+                )
+                targetGroups.forEach { bg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { pickedTargetId = bg.id }
+                            .background(
+                                if (pickedTargetId == bg.id) AlthafColors.SkyBg else Color(0xFFF8FAFC),
+                                RoundedCornerShape(8.dp),
+                            )
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("${bg.groupName} (${bg.seatLabels.joinToString(", ")})", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        if (pickedTargetId == bg.id) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = AlthafColors.NavyPrimary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                if (!errorText.isNullOrBlank()) {
+                    Text(errorText, color = AlthafColors.Crimson, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(pickedTargetId) },
+                enabled = !moving && pickedTargetId.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.NavyPrimary),
+            ) {
+                Text(if (moving) "Moving..." else "Confirm Move", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !moving) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun ReleaseTablePendingDialog(
+    tableNumber: Int,
+    pendingAmount: Double,
+    releasing: Boolean,
+    errorText: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var reason by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!releasing) onDismiss() },
+        icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = AlthafColors.Crimson) },
+        title = {
+            Text("Release Table 0$tableNumber (Pending Payment)", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(color = AlthafColors.AmberBg, shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        text = if (pendingAmount > 0) {
+                            "Unpaid bill of ₹${pendingAmount.toInt()} will stay preserved in Admin → Released Tables with Pending Payment. Table 0$tableNumber will reset cleanly to AVAILABLE for new guests."
+                        } else {
+                            "Table 0$tableNumber will be released cleanly to AVAILABLE. Any unpaid session record remains preserved in Admin."
+                        },
+                        fontSize = 12.sp,
+                        color = AlthafColors.TextPrimary,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Admin Table Release Password") },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("Note / Reason (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!errorText.isNullOrBlank()) {
+                    Text(text = errorText, color = AlthafColors.Crimson, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(password, reason) },
+                enabled = !releasing && password.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.Crimson),
+            ) {
+                if (releasing) {
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("Verify & Release", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !releasing) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun CancelOrderReasonDialog(
+    order: WaiterOrder,
+    inFlight: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var reason by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!inFlight) onDismiss() },
+        title = { Text("Cancel Order ${order.orderCode}", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Cancelled orders are preserved for audit history and excluded from active kitchen & paid totals.",
+                    fontSize = 12.sp,
+                    color = AlthafColors.TextSecondary,
+                )
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("Cancellation Reason (Required)") },
+                    placeholder = { Text("e.g., Customer changed mind") },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(reason.trim()) },
+                enabled = !inFlight && reason.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.Crimson),
+            ) {
+                Text(if (inFlight) "Cancelling..." else "Confirm Cancel", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !inFlight) {
+                Text("Back")
+            }
+        },
+    )
 }

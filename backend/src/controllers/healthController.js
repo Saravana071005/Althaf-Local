@@ -1,6 +1,7 @@
 import { ensureDatabaseReady, getDatabaseHealth } from '../config/db.js';
 import { env, isCloudinaryConfigured, isJwtSecretConfigured } from '../config/env.js';
 import { getRedisHealth } from '../config/redis.js';
+import { getPerfSnapshot } from '../middleware/perfMiddleware.js';
 import { seedInitialDatabase } from '../services/seedService.js';
 
 export async function getHealth(req, res) {
@@ -61,6 +62,7 @@ export async function getHealth(req, res) {
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
       serverNow: new Date().toISOString(),
+      ...(String(req.query?.metrics || '') === '1' ? { perf: getPerfSnapshot() } : {}),
     },
   });
 }

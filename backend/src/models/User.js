@@ -90,6 +90,8 @@ const userSchema = new mongoose.Schema(
   }
 );
 
+userSchema.index({ role: 1, adminId: 1 });
+
 userSchema.pre('validate', function syncNormalizedId(next) {
   if (this.adminId) {
     this.adminId = String(this.adminId).trim();
@@ -115,13 +117,9 @@ export async function findUserByLoginId(
     return q;
   };
 
-  // Prefer exact case match first if legacy mixed-case accounts exist, then fall back to case-insensitive match
-  const exact = await runQuery({ adminId: cleanId });
-  if (exact) return exact;
-
   const normalizedKey = normalizeUserIdKey(cleanId);
   const ciRegex = new RegExp(`^${escapeRegex(cleanId)}$`, 'i');
   return runQuery({
-    $or: [{ normalizedId: normalizedKey }, { adminId: ciRegex }],
+    $or: [{ adminId: cleanId }, { normalizedId: normalizedKey }, { adminId: ciRegex }],
   });
 }

@@ -84,6 +84,16 @@ const orderItemSnapshotSchema = new mongoose.Schema(
       enum: ITEM_STATUS_LIST,
       default: ITEM_STATUS.PENDING,
     },
+    seatId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    billGroupId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     servedQuantity: {
       type: Number,
       default: 0,
@@ -179,6 +189,38 @@ const orderSchema = new mongoose.Schema(
       ref: 'TableAssignment',
       default: null,
       index: true,
+    },
+    tableSession: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'TableSession',
+      default: null,
+      index: true,
+    },
+    tableSessionCode: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    billGroup: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'BillGroup',
+      default: null,
+      index: true,
+    },
+    billGroupId: {
+      type: String,
+      default: '',
+      trim: true,
+      index: true,
+    },
+    billGroupName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    seatIds: {
+      type: [String],
+      default: [],
     },
     businessDate: {
       type: String,
@@ -456,6 +498,8 @@ orderSchema.index({ tableNumber: 1, createdAt: -1 });
 orderSchema.index({ tableNumber: 1, sessionClosedAt: 1, orderStatus: 1, createdAt: -1 });
 orderSchema.index({ sessionClosedAt: 1, tableNumber: 1, orderStatus: 1 });
 orderSchema.index({ orderStatus: 1, createdAt: -1 });
+orderSchema.index({ paymentStatus: 1, orderStatus: 1, createdAt: -1 });
+orderSchema.index({ adminReceivedAt: 1, orderStatus: 1 });
 orderSchema.index({ customer: 1, createdAt: -1 });
 orderSchema.index({ assignedWaiter: 1, orderStatus: 1, createdAt: -1 });
 orderSchema.index({ orderStatus: 1, acceptedAt: 1 });

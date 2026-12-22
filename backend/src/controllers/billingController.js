@@ -7,7 +7,12 @@ import {
 import { PAYMENT_METHODS, PAYMENT_STATUS } from '../constants/payment.js';
 import { withMongoTransaction } from '../config/db.js';
 import { Order } from '../models/Order.js';
+import { TableSession } from '../models/TableSession.js';
+import { TABLE_SESSION_STATUS } from '../constants/tables.js';
 import { recordAuditLog } from '../services/auditService.js';
+import { invalidateOperationalCaches } from '../services/catalogCacheService.js';
+import { recalculateBillGroupTotals } from '../services/billGroupService.js';
+import { recalculateTableSessionTotals } from '../services/tableSessionService.js';
 import {
   emitNotificationRealtime,
   resolvePaymentPendingNotifications,
@@ -111,6 +116,29 @@ export const markOrderPaymentPaid = asyncHandler(async (req, res) => {
 
       await orderDoc.save(opts);
 
+      if (orderDoc.billGroup) {
+        await recalculateBillGroupTotals(orderDoc.billGroup, { session, now });
+      }
+
+      if (orderDoc.tableSession) {
+        const updatedSession = await recalculateTableSessionTotals(orderDoc.tableSession, {
+          session,
+          now,
+        });
+        if (
+          updatedSession &&
+          updatedSession.status === TABLE_SESSION_STATUS.RELEASED_WITH_PENDING_PAYMENT &&
+          Number(updatedSession.pendingAmount || 0) <= 0
+        ) {
+          updatedSession.status = TABLE_SESSION_STATUS.CLOSED;
+          updatedSession.closedAt = updatedSession.closedAt || now;
+          updatedSession.settledAt = now;
+          updatedSession.settledById = req.user?.adminId || 'ADMIN';
+          updatedSession.settledByName = req.user?.name || 'Admin';
+          await updatedSession.save(opts);
+        }
+      }
+
       let releasedTable = false;
       if (orderDoc.tableNumber) {
         const tblRes = await refreshTableOccupancy(orderDoc.tableNumber, session, req.user);
@@ -146,6 +174,7 @@ export const markOrderPaymentPaid = asyncHandler(async (req, res) => {
       };
     });
 
+  await invalidateOperationalCaches({ includeWaiterAccess: Boolean(releasedTable) });
   const updated = sanitizeOrderForResponse(updatedDoc);
   syncOrderRealtimeEvents(updatedDoc);
   for (const al of txResolvedAlerts) {
@@ -158,6 +187,12 @@ export const markOrderPaymentPaid = asyncHandler(async (req, res) => {
       paymentVerified: true,
       sessionClosed: releasedTable || Boolean(updated.sessionClosedAt),
     });
+    if (updated.billGroupId) {
+      emitRoleEvent(['ADMIN', 'WAITER'], 'table:billgroup:updated', {
+        tableNumber: rawTable,
+        billGroupId: updated.billGroupId,
+      });
+    }
     if ((releasedTable || updated.sessionClosedAt) && updatedDoc.assignedWaiter) {
       emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:table:closed', {
         tableNumber: rawTable,

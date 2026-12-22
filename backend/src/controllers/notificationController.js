@@ -1,3 +1,4 @@
+import { cacheGetJson, cacheInvalidate, cacheSetJson } from '../config/redis.js';
 import { Notification } from '../models/Notification.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
 import {
@@ -5,25 +6,39 @@ import {
   formatNotificationForClient,
   getServingDelayThresholdMinutes,
   listScopedNotifications,
+  scheduleBackgroundDelaySweep,
 } from '../services/notificationService.js';
 
 export const listNotifications = asyncHandler(async (req, res) => {
+  scheduleBackgroundDelaySweep();
   const includeResolved = String(req.query?.includeResolved || '').toLowerCase() === 'true';
+  const cacheKey = `notifications:scoped:${req.user.role}:${String(req.user.id)}:${includeResolved ? '1' : '0'}`;
+  if (!req.query?.limit) {
+    const cached = await cacheGetJson(cacheKey);
+    if (cached) {
+      return sendSuccess(res, cached);
+    }
+  }
+
   const [notifications, servingDelayThresholdMinutes] = await Promise.all([
     listScopedNotifications({
       user: req.user,
       includeResolved,
       limit: req.query?.limit,
-      runSweep: true,
+      runSweep: false,
     }),
     getServingDelayThresholdMinutes(),
   ]);
 
-  return sendSuccess(res, {
+  const payload = {
     notifications,
     activeCount: notifications.filter((n) => n.status === 'ACTIVE').length,
     servingDelayThresholdMinutes,
-  });
+  };
+  if (!req.query?.limit) {
+    await cacheSetJson(cacheKey, payload, 15);
+  }
+  return sendSuccess(res, payload);
 });
 
 export const acknowledgeNotification = asyncHandler(async (req, res) => {
@@ -49,6 +64,7 @@ export const acknowledgeNotification = asyncHandler(async (req, res) => {
   }
   await notifDoc.save();
 
+  await cacheInvalidate('notifications:*', 'waiter:dashboard:*');
   emitNotificationRealtime(notifDoc, 'notification:updated');
   return sendSuccess(res, formatNotificationForClient(notifDoc), 'Notification acknowledged.');
 });

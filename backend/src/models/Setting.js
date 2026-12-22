@@ -71,6 +71,20 @@ const settingSchema = new mongoose.Schema(
       min: 1,
       max: 120,
     },
+    tableReleasePasswordHash: {
+      type: String,
+      default: '',
+      select: false,
+    },
+    tableReleasePasswordUpdatedAt: {
+      type: Date,
+      default: null,
+    },
+    tableReleasePasswordUpdatedBy: {
+      type: String,
+      default: '',
+      trim: true,
+    },
   },
   { timestamps: true }
 );

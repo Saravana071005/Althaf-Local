@@ -88,6 +88,11 @@ const productSchema = new mongoose.Schema(
       default: true,
       index: true,
     },
+    waiterVisible: {
+      type: Boolean,
+      default: true,
+      index: true,
+    },
     isVeg: {
       type: Boolean,
       default: false,
@@ -116,6 +121,7 @@ const productSchema = new mongoose.Schema(
 );
 
 productSchema.index({ isDeleted: 1, isVisible: 1, availability: 1, categoryId: 1 });
+productSchema.index({ isDeleted: 1, waiterVisible: 1, availability: 1, categoryId: 1 });
 productSchema.index({ isDeleted: 1, displayOrder: 1, updatedAt: -1 });
 productSchema.index({ createdAt: -1 });
 productSchema.index({ productName: 'text', description: 'text' });

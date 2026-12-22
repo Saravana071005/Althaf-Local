@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
-import { cacheInvalidate } from '../config/redis.js';
+import { cacheGetJson, cacheInvalidate, cacheSetJson } from '../config/redis.js';
+import { measureDbCall } from '../middleware/perfMiddleware.js';
 import { invalidateCatalogCaches } from '../services/catalogCacheService.js';
 import { AVAILABILITY, AVAILABILITY_LIST } from '../constants/availability.js';
 import { withMongoTransaction } from '../config/db.js';
@@ -26,6 +27,8 @@ function serializeProduct(doc, now = new Date()) {
   } else if (plain.categoryId) {
     plain.categoryId = String(plain.categoryId);
   }
+  plain.isVisible = plain.isVisible !== false;
+  plain.waiterVisible = plain.waiterVisible !== false;
   return enrichProductWithOffer(plain, now);
 }
 
@@ -103,13 +106,40 @@ export const listProducts = asyncHandler(async (req, res) => {
       sortObj = { displayOrder: 1, createdAt: -1, _id: -1 };
   }
 
-  const docs = await Product.find(filter)
-    .populate('categoryId', 'name slug sortOrder')
-    .sort(sortObj)
-    .lean();
+  const canUseCache =
+    !search &&
+    !categoryId &&
+    !availability &&
+    (!sort || sort === 'display_order' || sort === 'default');
+  const cacheKey =
+    includeHidden === 'true'
+      ? `catalog:products:all:${sort || 'default'}`
+      : `catalog:products:visible:${sort || 'default'}`;
+
+  if (canUseCache) {
+    const cached = await cacheGetJson(cacheKey);
+    if (cached) {
+      const now = new Date();
+      return sendSuccess(
+        res,
+        cached.map((p) => enrichProductWithOffer(p, now))
+      );
+    }
+  }
+
+  const docs = await measureDbCall(() =>
+    Product.find(filter)
+      .populate('categoryId', 'name slug sortOrder')
+      .sort(sortObj)
+      .lean()
+  );
 
   const now = new Date();
-  return sendSuccess(res, docs.map((d) => serializeProduct(d, now)));
+  const serialized = docs.map((d) => serializeProduct(d, now));
+  if (canUseCache) {
+    await cacheSetJson(cacheKey, serialized, 60);
+  }
+  return sendSuccess(res, serialized);
 });
 
 export const getProductById = asyncHandler(async (req, res) => {
@@ -130,6 +160,7 @@ export const createProduct = asyncHandler(async (req, res) => {
     displayOrder,
     availability,
     isVisible,
+    waiterVisible,
     isVeg,
     imageUrl,
     removeImage,
@@ -186,6 +217,8 @@ export const createProduct = asyncHandler(async (req, res) => {
     const cleanAvail = AVAILABILITY_LIST.includes(availability) ? availability : 'AVAILABLE';
     const visibleFlag =
       isVisible === undefined ? true : isVisible === 'true' || isVisible === true;
+    const waiterVisibleFlag =
+      waiterVisible === undefined ? true : waiterVisible === 'true' || waiterVisible === true;
     const vegFlag = isVeg === 'true' || isVeg === true;
 
     const [inserted] = await Product.create(
@@ -202,6 +235,7 @@ export const createProduct = asyncHandler(async (req, res) => {
           cloudinaryPublicId,
           availability: cleanAvail,
           isVisible: visibleFlag,
+          waiterVisible: waiterVisibleFlag,
           isVeg: vegFlag,
         },
       ],
@@ -243,6 +277,7 @@ export const updateProduct = asyncHandler(async (req, res) => {
     displayOrder,
     availability,
     isVisible,
+    waiterVisible,
     isVeg,
     imageUrl,
     removeImage,
@@ -304,11 +339,15 @@ export const updateProduct = asyncHandler(async (req, res) => {
   if (isVisible !== undefined) {
     existing.isVisible = isVisible === 'true' || isVisible === true;
   }
+  if (waiterVisible !== undefined) {
+    existing.waiterVisible = waiterVisible === 'true' || waiterVisible === true;
+  }
   if (isVeg !== undefined) {
     existing.isVeg = isVeg === 'true' || isVeg === true;
   }
 
   const shouldRemoveImage = removeImage === true || removeImage === 'true';
+  let pendingDeleteCloudinaryId = '';
 
   if (req.file) {
     const prevId = existing.cloudinaryPublicId || '';
@@ -320,14 +359,14 @@ export const updateProduct = asyncHandler(async (req, res) => {
     existing.imageUrl = uploaded.imageUrl;
     existing.cloudinaryPublicId = uploaded.cloudinaryPublicId || '';
     if (prevId && prevId !== existing.cloudinaryPublicId) {
-      await deleteCloudinaryAsset(prevId);
+      pendingDeleteCloudinaryId = prevId;
     }
   } else if (shouldRemoveImage) {
     const prevId = existing.cloudinaryPublicId || '';
     existing.imageUrl = '';
     existing.cloudinaryPublicId = '';
     if (prevId) {
-      await deleteCloudinaryAsset(prevId);
+      pendingDeleteCloudinaryId = prevId;
     }
   } else if (imageUrl !== undefined) {
     const cleanedUrl = String(imageUrl).trim();
@@ -336,7 +375,7 @@ export const updateProduct = asyncHandler(async (req, res) => {
       if (!cleanedUrl) {
         const prevId = existing.cloudinaryPublicId || '';
         existing.cloudinaryPublicId = '';
-        if (prevId) await deleteCloudinaryAsset(prevId);
+        if (prevId) pendingDeleteCloudinaryId = prevId;
       }
     }
   }
@@ -375,6 +414,11 @@ export const updateProduct = asyncHandler(async (req, res) => {
 
     return serializeProduct(reloaded);
   });
+
+  // Only remove the superseded Cloudinary asset after DB commit succeeds
+  if (pendingDeleteCloudinaryId) {
+    await deleteCloudinaryAsset(pendingDeleteCloudinaryId);
+  }
 
   emitRealtimeEvent('menu:updated', { action: 'updated', product: enriched });
   await invalidateCatalogCaches();
@@ -540,6 +584,7 @@ export const deleteProduct = asyncHandler(async (req, res) => {
         $set: {
           isDeleted: true,
           isVisible: false,
+          waiterVisible: false,
           availability: AVAILABILITY.UNAVAILABLE,
           deletedAt: new Date(),
           deletedBy: req.user?.adminId || 'ADMIN',
@@ -587,6 +632,7 @@ export const bulkManageProducts = asyncHandler(async (req, res) => {
     'update_price',
     'update_category',
     'update_visibility',
+    'update_waiter_visibility',
     'archive_delete',
   ];
   if (!allowedActions.includes(action)) {
@@ -745,7 +791,32 @@ export const bulkManageProducts = asyncHandler(async (req, res) => {
 
       return {
         affectedCount: targetProducts.length,
-        message: `${nextVisible ? 'Shown' : 'Hidden'} ${targetProducts.length} product(s).`,
+        message: `${nextVisible ? 'Shown' : 'Hidden'} ${targetProducts.length} product(s) on public websites.`,
+      };
+    }
+
+    if (action === 'update_waiter_visibility') {
+      const nextWaiterVisible = Boolean(payload.waiterVisible);
+      await Product.updateMany(
+        { _id: { $in: targetProducts.map((p) => p._id) } },
+        { $set: { waiterVisible: nextWaiterVisible } },
+        opts
+      );
+
+      await recordAuditLog(
+        {
+          actor: req.user,
+          action: 'PRODUCT_BULK_WAITER_VISIBILITY',
+          entityType: 'PRODUCT',
+          entityId: String(targetProducts[0]._id),
+          summary: `Bulk set Waiter menu visibility=${nextWaiterVisible} across ${targetProducts.length} product(s)`,
+        },
+        session
+      );
+
+      return {
+        affectedCount: targetProducts.length,
+        message: `${nextWaiterVisible ? 'Shown in' : 'Hidden from'} Waiter menu for ${targetProducts.length} product(s).`,
       };
     }
 
@@ -761,6 +832,7 @@ export const bulkManageProducts = asyncHandler(async (req, res) => {
         $set: {
           isDeleted: true,
           isVisible: false,
+          waiterVisible: false,
           availability: AVAILABILITY.UNAVAILABLE,
           deletedAt: new Date(),
           deletedBy: req.user?.adminId || 'ADMIN',

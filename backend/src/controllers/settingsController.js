@@ -5,6 +5,7 @@ import {
   getCachedRestaurantSettings,
   invalidateSettingsCaches,
 } from '../services/catalogCacheService.js';
+import { setAdminTableReleasePassword } from '../services/tableSessionService.js';
 import { deleteCloudinaryAsset, uploadImageBuffer } from '../services/cloudinaryService.js';
 import { emitRealtimeEvent } from '../services/socketService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
@@ -30,10 +31,49 @@ function formatSettings(doc) {
     waiterAppUrl: doc.waiterAppUrl || '',
     timezone: resolveValidTimezone(doc.timezone),
     servingDelayThresholdMinutes: Number(doc.servingDelayThresholdMinutes || 8),
+    tableReleasePasswordUpdatedAt: doc.tableReleasePasswordUpdatedAt || null,
+    tableReleasePasswordUpdatedBy: doc.tableReleasePasswordUpdatedBy || '',
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
 }
+
+export const getTableReleasePasswordStatus = asyncHandler(async (req, res) => {
+  const hasHash = Boolean(
+    await Setting.exists({
+      key: 'restaurant',
+      tableReleasePasswordHash: { $nin: ['', null] },
+    })
+  );
+  const meta = await Setting.findOne({ key: 'restaurant' })
+    .select('tableReleasePasswordUpdatedAt tableReleasePasswordUpdatedBy')
+    .lean();
+
+  return sendSuccess(res, {
+    hasTableReleasePassword: hasHash,
+    updatedAt: meta?.tableReleasePasswordUpdatedAt || null,
+    updatedBy: meta?.tableReleasePasswordUpdatedBy || '',
+  });
+});
+
+export const updateTableReleasePassword = asyncHandler(async (req, res) => {
+  const rawPassword = req.body?.tableReleasePassword ?? req.body?.password ?? '';
+  const result = await setAdminTableReleasePassword({
+    newPassword: rawPassword,
+    actorUser: req.user,
+  });
+
+  await invalidateSettingsCaches();
+  emitRealtimeEvent('settings:updated', {
+    tableReleasePasswordUpdatedAt: result.tableReleasePasswordUpdatedAt,
+  });
+
+  return sendSuccess(
+    res,
+    result,
+    'Admin Table Release Password updated securely.'
+  );
+});
 
 export const getSettings = asyncHandler(async (req, res) => {
   const doc = await getCachedRestaurantSettings();

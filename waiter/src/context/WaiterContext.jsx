@@ -102,17 +102,29 @@ export function WaiterProvider({ children }) {
     }
 
     let mounted = true;
+    let lastSyncedMs = Date.now();
+    let syncTimerId = null;
     refreshTables();
 
     const socket = createWaiterSocket();
     const syncNow = () => {
-      if (mounted) refreshTables();
+      if (!mounted) return;
+      if (syncTimerId) return;
+      syncTimerId = window.setTimeout(() => {
+        syncTimerId = null;
+        if (mounted) {
+          lastSyncedMs = Date.now();
+          refreshTables();
+        }
+      }, 220);
     };
 
     const handleConnect = () => {
       if (mounted) {
         setSocketConnected(true);
-        refreshTables();
+        if (Date.now() - lastSyncedMs > 2500) {
+          syncNow();
+        }
       }
     };
     const handleDisconnect = () => {
@@ -121,12 +133,14 @@ export function WaiterProvider({ children }) {
     const handleReconnect = () => {
       if (mounted) {
         setSocketConnected(true);
-        refreshTables();
+        syncNow();
       }
     };
     const handleVisibility = () => {
       if (mounted && typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        refreshTables();
+        if (Date.now() - lastSyncedMs > 2500) {
+          syncNow();
+        }
       }
     };
 
@@ -144,12 +158,7 @@ export function WaiterProvider({ children }) {
     socket.on('waiter:order:served', syncNow);
     socket.on('waiter:order:cancelled', syncNow);
     socket.on('waiter:table:closed', syncNow);
-    // Alerts are raised once by the poll-diff effect below, so they also work when
-    // Socket.IO is unavailable (e.g. the Vercel serverless backend).
-    socket.on('waiter:item:ready', () => {
-      if (!mounted) return;
-      refreshTables();
-    });
+    socket.on('waiter:item:ready', syncNow);
     socket.on('notification:created', (payload) => {
       if (!mounted) return;
       const n = payload?.notification;
@@ -161,7 +170,7 @@ export function WaiterProvider({ children }) {
           return [n, ...prev];
         });
       }
-      refreshTables();
+      syncNow();
     });
     socket.on('notification:updated', (payload) => {
       if (!mounted) return;
@@ -178,7 +187,7 @@ export function WaiterProvider({ children }) {
     socket.on('settings:updated', syncNow);
     socket.on('waiter:assignment:changed', (payload) => {
       if (!mounted) return;
-      refreshTables();
+      syncNow();
       if (payload?.action === 'ASSIGNED') {
         showToast(`Admin assigned you to Table 0${payload.tableNumber}.`, 'success');
       } else if (payload?.action === 'REMOVED') {
@@ -193,10 +202,18 @@ export function WaiterProvider({ children }) {
       document.addEventListener('visibilitychange', handleVisibility);
     }
 
-    const poll = window.setInterval(syncNow, 4500);
+    let pollTick = 0;
+    const poll = window.setInterval(() => {
+      pollTick += 1;
+      // 4.5s fallback polling while socket disconnected; 22.5s drift reconcile when live socket active
+      if (!socket.connected || pollTick % 5 === 0) {
+        syncNow();
+      }
+    }, 4500);
 
     return () => {
       mounted = false;
+      if (syncTimerId) window.clearTimeout(syncTimerId);
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
       socket.io.off('reconnect', handleReconnect);

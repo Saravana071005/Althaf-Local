@@ -5,6 +5,7 @@ import {
   syncOrderRealtimeEvents,
 } from '../controllers/orderController.js';
 import { Order } from '../models/Order.js';
+import { invalidateOperationalCaches } from './catalogCacheService.js';
 import {
   emitRealtimeEvent,
   emitRoleEvent,
@@ -59,6 +60,8 @@ export function startOrderChangeStream() {
       retryAttempt = 0;
       const doc = change?.fullDocument;
       if (!doc || !doc._id) return;
+
+      invalidateOperationalCaches().catch(() => {});
 
       const orderId = String(doc._id);
       if (change.operationType === 'insert') {

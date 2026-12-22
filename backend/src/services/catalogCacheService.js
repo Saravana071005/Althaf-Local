@@ -24,6 +24,21 @@ export async function invalidateCatalogCaches() {
   );
 }
 
+export async function invalidateOperationalCaches({ includeWaiterAccess = false } = {}) {
+  const keys = [
+    'orders:admin:*',
+    'orders:kitchen:*',
+    'tables:admin:*',
+    'tables:monitoring:*',
+    'notifications:*',
+    'waiter:dashboard:*',
+  ];
+  if (includeWaiterAccess) {
+    keys.push('waiter:authorized:*');
+  }
+  await cacheInvalidate(...keys);
+}
+
 export async function invalidateSettingsCaches() {
   await cacheInvalidate(
     CACHE_KEYS.RESTAURANT_SETTINGS,
@@ -43,7 +58,7 @@ export async function getCachedRestaurantSettings() {
   const doc = await measureDbCall(() =>
     Setting.findOne({ key: 'restaurant' })
       .select(
-        '_id key restaurantName tagline address phone openingHours serviceRadiusKm upiId upiMerchantName upiQrImageUrl upiQrPublicId orderingAppUrl availabilityAppUrl waiterAppUrl timezone servingDelayThresholdMinutes createdAt updatedAt'
+        '_id key restaurantName tagline address phone openingHours serviceRadiusKm upiId upiMerchantName upiQrImageUrl upiQrPublicId orderingAppUrl availabilityAppUrl waiterAppUrl timezone servingDelayThresholdMinutes tableReleasePasswordUpdatedAt tableReleasePasswordUpdatedBy createdAt updatedAt'
       )
       .lean()
   );
@@ -102,9 +117,9 @@ export async function getCachedWaiterMenu() {
         .select('_id name slug sortOrder isActive')
         .sort({ sortOrder: 1, name: 1 })
         .lean(),
-      Product.find({ isVisible: { $ne: false }, isDeleted: { $ne: true } })
+      Product.find({ waiterVisible: { $ne: false }, isDeleted: { $ne: true } })
         .select(
-          '_id productId productName description categoryId price availability offer isVisible isVeg imageUrl displayOrder'
+          '_id productId productName description categoryId price availability offer isVisible waiterVisible isVeg imageUrl displayOrder'
         )
         .populate('categoryId', 'name slug sortOrder')
         .sort({ displayOrder: 1, productName: 1 })
@@ -136,6 +151,7 @@ export async function getCachedWaiterMenu() {
       availability: p.availability || AVAILABILITY.AVAILABLE,
       availabilityStatus: p.availability || AVAILABILITY.AVAILABLE,
       isVisible: p.isVisible !== false,
+      waiterVisible: p.waiterVisible !== false,
       isVeg: Boolean(p.isVeg),
       imageUrl: p.imageUrl || '/assets/food/fried-rice.svg',
       displayOrder: Number(p.displayOrder || 0),

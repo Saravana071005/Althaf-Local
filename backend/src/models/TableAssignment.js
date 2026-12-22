@@ -79,7 +79,16 @@ const tableAssignmentSchema = new mongoose.Schema(
     },
     releasedReason: {
       type: String,
-      enum: ['', 'BILL_CLOSED', 'PAYMENT_VERIFIED', 'SESSION_CLOSED', 'DAILY_RESET', 'ADMIN_OVERRIDE', 'ADMIN_RELEASE'],
+      enum: [
+        '',
+        'BILL_CLOSED',
+        'PAYMENT_VERIFIED',
+        'SESSION_CLOSED',
+        'RELEASED_PENDING_PAYMENT',
+        'DAILY_RESET',
+        'ADMIN_OVERRIDE',
+        'ADMIN_RELEASE',
+      ],
       default: '',
     },
     assignedByAdminId: {

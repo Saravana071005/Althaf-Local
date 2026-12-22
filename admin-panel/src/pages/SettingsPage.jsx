@@ -47,6 +47,8 @@ export default function SettingsPage() {
     createWaiterAccount,
     updateWaiterAccount,
     deleteWaiterAccount,
+    fetchTableReleasePasswordStatus,
+    updateTableReleasePassword,
     changeOwnPassword,
     currentApiUrl,
     showToast,
@@ -65,11 +67,25 @@ export default function SettingsPage() {
   const [syncingWaiters, setSyncingWaiters] = useState(false);
   const [adminPassForm, setAdminPassForm] = useState({ currentPassword: '', newPassword: '' });
   const [updatingOwnPass, setUpdatingOwnPass] = useState(false);
+  const [releasePassStatus, setReleasePassStatus] = useState({
+    hasTableReleasePassword: false,
+    updatedAt: null,
+    updatedBy: '',
+  });
+  const [releasePassInput, setReleasePassInput] = useState('');
+  const [releasePassConfirm, setReleasePassConfirm] = useState('');
+  const [showReleasePass, setShowReleasePass] = useState(false);
+  const [savingReleasePass, setSavingReleasePass] = useState(false);
 
   useEffect(() => {
     loadChefAccounts().catch(() => {});
     loadWaiterAccounts().catch(() => {});
-  }, [loadChefAccounts, loadWaiterAccounts]);
+    fetchTableReleasePasswordStatus()
+      .then((st) => {
+        if (st) setReleasePassStatus(st);
+      })
+      .catch(() => {});
+  }, [loadChefAccounts, loadWaiterAccounts, fetchTableReleasePasswordStatus]);
 
   const [form, setForm] = useState({
     restaurantName: 'ALTHAF FOOD COURT',
@@ -1027,6 +1043,116 @@ export default function SettingsPage() {
             <KeyRound size={15} /> {updatingOwnPass ? 'Updating...' : 'Update Admin Password'}
           </button>
         </form>
+
+        <hr style={{ border: 'none', borderTop: '1px solid var(--color-border)' }} />
+
+        {/* Table Release Password Configuration (Waiter Pending-Payment Release Protection) */}
+        <div
+          style={{
+            padding: '1rem 1.15rem',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--color-ivory)',
+            border: '1px solid var(--color-border)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.8rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div>
+              <strong style={{ color: 'var(--color-burgundy-dark)', fontSize: '0.96rem' }}>
+                Table Release Password (Pending Payment Protection)
+              </strong>
+              <div style={{ fontSize: '0.8rem', color: 'var(--color-muted)', marginTop: 2 }}>
+                Required in Waiter APK when releasing an occupied table with pending payment. Waiter login passwords are always rejected. Stored only as a salted hash.
+              </div>
+            </div>
+            <span className={`badge ${releasePassStatus.hasTableReleasePassword ? 'badge-available' : 'badge-limited'}`}>
+              {releasePassStatus.hasTableReleasePassword ? 'Configured' : 'Not Configured'}
+            </span>
+          </div>
+
+          {releasePassStatus.updatedAt ? (
+            <div style={{ fontSize: '0.76rem', color: 'var(--color-muted)' }}>
+              Last updated by <strong>{releasePassStatus.updatedBy || 'Admin'}</strong> on{' '}
+              {new Date(releasePassStatus.updatedAt).toLocaleString()}
+            </div>
+          ) : null}
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const pwd = releasePassInput.trim();
+              if (pwd.length < 4) {
+                showToast('Table Release Password must be at least 4 characters.', 'error');
+                return;
+              }
+              if (pwd !== releasePassConfirm.trim()) {
+                showToast('Passwords do not match.', 'error');
+                return;
+              }
+              setSavingReleasePass(true);
+              try {
+                const updated = await updateTableReleasePassword(pwd);
+                setReleasePassStatus(updated);
+                setReleasePassInput('');
+                setReleasePassConfirm('');
+              } catch (err) {
+                showToast(err.message || 'Failed to update Table Release Password.', 'error');
+              } finally {
+                setSavingReleasePass(false);
+              }
+            }}
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+              gap: '0.75rem',
+              alignItems: 'end',
+            }}
+          >
+            <div>
+              <label htmlFor="table-release-pwd" className="form-label">
+                New Table Release Password (min 4 chars)
+              </label>
+              <div style={{ display: 'flex', gap: '0.35rem' }}>
+                <input
+                  id="table-release-pwd"
+                  type={showReleasePass ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  className="input-field"
+                  placeholder={releasePassStatus.hasTableReleasePassword ? 'Enter new password to rotate' : 'Set release password'}
+                  value={releasePassInput}
+                  onChange={(e) => setReleasePassInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setShowReleasePass((s) => !s)}
+                  title={showReleasePass ? 'Hide password' : 'Show password'}
+                >
+                  {showReleasePass ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label htmlFor="table-release-pwd-confirm" className="form-label">
+                Confirm Release Password
+              </label>
+              <input
+                id="table-release-pwd-confirm"
+                type={showReleasePass ? 'text' : 'password'}
+                autoComplete="new-password"
+                className="input-field"
+                placeholder="Re-enter password"
+                value={releasePassConfirm}
+                onChange={(e) => setReleasePassConfirm(e.target.value)}
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={savingReleasePass}>
+              <ShieldCheck size={15} /> {savingReleasePass ? 'Saving...' : releasePassStatus.hasTableReleasePassword ? 'Update Release Password' : 'Save Release Password'}
+            </button>
+          </form>
+        </div>
       </section>
     </div>
   );

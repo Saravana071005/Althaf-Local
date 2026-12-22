@@ -346,7 +346,6 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
         transitionItemKitchenStatus(
             orderId = orderId,
             itemId = itemId,
-            itemName = itemName,
             targetStatus = "PREPARING",
             successLabel = "$itemName started cooking",
         )
@@ -356,7 +355,6 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
         transitionItemKitchenStatus(
             orderId = orderId,
             itemId = itemId,
-            itemName = itemName,
             targetStatus = "READY",
             successLabel = "$itemName marked Ready to Serve",
         )
@@ -365,7 +363,6 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     private fun transitionItemKitchenStatus(
         orderId: String,
         itemId: String,
-        itemName: String,
         targetStatus: String,
         successLabel: String,
     ) {

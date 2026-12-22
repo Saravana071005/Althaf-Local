@@ -45,6 +45,13 @@ export default function TableManagementPage() {
     customerQrCodes,
     loadTableMonitoring,
     assignTableWaiter,
+    closeTableSession,
+    settleReleasedSession,
+    updateTableSeats,
+    createTableBillGroup,
+    moveTableSeat,
+    payTableBillGroup,
+    updateOrderStatus,
     settings,
     setTableOccupancy,
     markOrderPaid,
@@ -54,6 +61,17 @@ export default function TableManagementPage() {
   const [selectedNum, setSelectedNum] = useState(null);
   const [selectedWaiterId, setSelectedWaiterId] = useState('');
   const [reassigning, setReassigning] = useState(false);
+  const [closingSession, setClosingSession] = useState(false);
+  const [closePayMethod, setClosePayMethod] = useState('CASH');
+  const [settlingSessionId, setSettlingSessionId] = useState('');
+  const [settlePayMethodById, setSettlePayMethodById] = useState({});
+  const [seatCountDraft, setSeatCountDraft] = useState(4);
+  const [savingSeats, setSavingSeats] = useState(false);
+  const [newBgSeats, setNewBgSeats] = useState([]);
+  const [newBgName, setNewBgName] = useState('');
+  const [creatingBg, setCreatingBg] = useState(false);
+  const [payMethodByBgId, setPayMethodByBgId] = useState({});
+  const [payingBgId, setPayingBgId] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -80,6 +98,11 @@ export default function TableManagementPage() {
       setSelectedWaiterId(String(selectedMonitored.assignedWaiter._id));
     } else {
       setSelectedWaiterId('');
+    }
+    if (selectedMonitored) {
+      setSeatCountDraft(Number(selectedMonitored.seatCount || selectedMonitored.capacity || 4));
+      setNewBgSeats([]);
+      setNewBgName('');
     }
   }, [selectedMonitored]);
 
@@ -298,11 +321,46 @@ export default function TableManagementPage() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                   <span>
                     Active Orders: <strong>{table.activeOrders?.length || table.orderCount || 0}</strong>
+                    {table.currentSession?.sessionCode ? ` • ${table.currentSession.sessionCode}` : ''}
                   </span>
                   <strong style={{ color: 'var(--color-burgundy)' }}>
                     {formatCurrency(table.totalActiveAmount || 0)}
                   </strong>
                 </div>
+
+                {table.releasedPendingCount > 0 ? (
+                  <div style={{ fontSize: '0.74rem', color: '#b91c1c', fontWeight: 700, marginBottom: 4 }}>
+                    {table.releasedPendingCount} Released Pending Payment ({formatCurrency(table.releasedPendingAmount || 0)})
+                  </div>
+                ) : null}
+
+                {table.billGroups?.length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 4, marginBottom: 4 }}>
+                    {table.billGroups.map((bg) => (
+                      <div
+                        key={bg._id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontSize: '0.74rem',
+                          padding: '2px 6px',
+                          borderRadius: 5,
+                          background: bg.paymentStatus === 'PAID' ? 'var(--status-available-bg)' : 'var(--color-ivory)',
+                        }}
+                      >
+                        <span>
+                          <strong>{bg.groupName}</strong> ({(bg.seatIds || []).join('+')})
+                        </span>
+                        <span>
+                          <strong>{formatCurrency(bg.totalAmount || 0)}</strong>{' '}
+                          <span style={{ color: bg.paymentStatus === 'PAID' ? '#047857' : '#b45309', fontWeight: 700 }}>
+                            {bg.paymentStatus}
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
 
                 {activeProds.length > 0 ? (
                   <div style={{ fontSize: '0.78rem', color: 'var(--color-charcoal-soft)', marginTop: 4 }}>
@@ -352,6 +410,116 @@ export default function TableManagementPage() {
           );
         })}
       </div>
+
+      {/* Released Tables — Pending Payment Collection */}
+      {tableMonitoring?.releasedPendingSessions?.length ? (
+        <section
+          className="card"
+          style={{
+            padding: '1.1rem 1.25rem',
+            borderLeft: '4px solid #dc2626',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.8rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div>
+              <strong style={{ color: '#991b1b', fontSize: '1rem' }}>
+                Released Tables With Pending Payment ({tableMonitoring.releasedPendingSessions.length})
+              </strong>
+              <div style={{ fontSize: '0.82rem', color: 'var(--color-muted)' }}>
+                These tables were released with Admin Release Password for new customers. Unpaid bills remain preserved here until Admin collects payment.
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+            {tableMonitoring.releasedPendingSessions.map((sess) => {
+              const payMethod = settlePayMethodById[sess._id] || 'CASH';
+              const isSettling = settlingSessionId === sess._id;
+              return (
+                <div
+                  key={sess._id}
+                  style={{
+                    padding: '0.9rem 1rem',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--color-ivory)',
+                    border: '1px solid #fecaca',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.85rem',
+                    alignItems: 'center',
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 240 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <strong style={{ color: 'var(--color-burgundy-dark)' }}>
+                        {formatTableLabel(sess.tableNumber)} • {sess.sessionCode}
+                      </strong>
+                      <span className="badge badge-unavailable">RELEASED WITH PENDING PAYMENT</span>
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--color-muted)', marginTop: 3 }}>
+                      Released: {formatOrderTime(sess.releasedAt)}
+                      {sess.releasedByWaiterId ? ` • By ${sess.releasedByWaiterName || sess.releasedByWaiterId} (${sess.releasedByWaiterId})` : ''}
+                      {sess.releaseReason ? ` • Note: ${sess.releaseReason}` : ''}
+                    </div>
+                    {(sess.orders || []).length > 0 ? (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--color-charcoal-soft)', marginTop: 6 }}>
+                        {(sess.orders || []).map((ord) => (
+                          <div key={ord._id}>
+                            <strong>{ord.orderCode}</strong> ({ord.orderStatus}):{' '}
+                            {(ord.items || []).map((i) => `${i.productName} × ${i.quantity}`).join(', ')} —{' '}
+                            <strong>{formatCurrency(ord.totalAmount)}</strong>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                    <div style={{ textAlign: 'right', marginRight: 6 }}>
+                      <div style={{ fontSize: '0.74rem', color: 'var(--color-muted)' }}>Pending Due</div>
+                      <strong style={{ fontSize: '1.08rem', color: '#b91c1c' }}>
+                        {formatCurrency(sess.pendingAmount || sess.totalAmount)}
+                      </strong>
+                    </div>
+                    <select
+                      className="input-field"
+                      style={{ width: 'auto', padding: '0.38rem 0.6rem', fontSize: '0.82rem' }}
+                      value={payMethod}
+                      onChange={(e) =>
+                        setSettlePayMethodById((p) => ({ ...p, [sess._id]: e.target.value }))
+                      }
+                    >
+                      <option value="CASH">CASH</option>
+                      <option value="UPI">UPI</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-success btn-sm"
+                      disabled={isSettling}
+                      onClick={async () => {
+                        setSettlingSessionId(sess._id);
+                        try {
+                          await settleReleasedSession(sess._id, { paymentMethod: payMethod });
+                        } catch (err) {
+                          showToast(err.message || 'Failed to settle released session.', 'error');
+                        } finally {
+                          setSettlingSessionId('');
+                        }
+                      }}
+                    >
+                      <CheckCircle2 size={14} /> {isSettling ? 'Settling...' : 'Collect Payment & Settle'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       {/* Recent Table / Waiter Audit Activity */}
       {tableMonitoring?.recentEvents?.length ? (
@@ -604,6 +772,408 @@ export default function TableManagementPage() {
                 </div>
               </div>
 
+              {/* Configurable Seats & Individual / Shared Bill Groups Management */}
+              <div
+                style={{
+                  padding: '0.95rem',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--color-ivory)',
+                  border: '1px solid var(--color-border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.75rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem' }}>
+                  <div>
+                    <strong style={{ color: 'var(--color-burgundy-dark)' }}>
+                      Seats &amp; Multi-Customer Bill Groups ({selectedMonitored.seatCount || selectedMonitored.capacity} Seats)
+                    </strong>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--color-muted)' }}>
+                      Assign seats to separate or shared bills. Collect each Bill Group independently without closing the rest of the table.
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                    <input
+                      type="number"
+                      min={1}
+                      max={12}
+                      className="input-field"
+                      style={{ width: 68, padding: '0.32rem 0.5rem', fontSize: '0.82rem' }}
+                      value={seatCountDraft}
+                      onChange={(e) => setSeatCountDraft(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={savingSeats}
+                      onClick={async () => {
+                        setSavingSeats(true);
+                        try {
+                          await updateTableSeats(selectedMonitored.tableNumber, Number(seatCountDraft));
+                        } catch (err) {
+                          showToast(err.message || 'Failed to update seat count.', 'error');
+                        } finally {
+                          setSavingSeats(false);
+                        }
+                      }}
+                    >
+                      {savingSeats ? 'Saving...' : 'Update Seats'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Visual Seat Map */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                  {(selectedMonitored.seats || []).map((seat) => {
+                    const isOcc = seat.status === 'OCCUPIED';
+                    return (
+                      <div
+                        key={seat.seatId}
+                        style={{
+                          padding: '0.4rem 0.65rem',
+                          borderRadius: 8,
+                          border: `1px solid ${isOcc ? 'var(--brand-navy)' : '#10b981'}`,
+                          background: isOcc ? '#eef2ff' : '#ecfdf5',
+                          fontSize: '0.78rem',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                        }}
+                      >
+                        <strong>{seat.label}</strong>
+                        <span style={{ color: 'var(--color-muted)' }}>
+                          {isOcc ? `• ${seat.groupName}` : '• Free'}
+                        </span>
+                        {isOcc && (selectedMonitored.billGroups || []).filter((g) => g.paymentStatus !== 'PAID' && g._id !== seat.billGroup).length > 0 ? (
+                          <select
+                            className="input-field"
+                            style={{ width: 'auto', padding: '0.15rem 0.35rem', fontSize: '0.72rem' }}
+                            value=""
+                            onChange={async (e) => {
+                              const toId = e.target.value;
+                              if (!toId) return;
+                              const tgt = (selectedMonitored.billGroups || []).find((g) => g._id === toId);
+                              if (!window.confirm(`Move ${seat.label} from ${seat.groupName} to ${tgt?.groupName}? Existing kitchen orders remain unchanged.`)) {
+                                return;
+                              }
+                              try {
+                                await moveTableSeat(selectedMonitored.tableNumber, {
+                                  seatId: seat.seatId,
+                                  fromBillGroupId: seat.billGroupId,
+                                  toBillGroupId: toId,
+                                  confirmed: true,
+                                });
+                              } catch (err) {
+                                showToast(err.message || 'Failed to move seat.', 'error');
+                              }
+                            }}
+                          >
+                            <option value="">Move →</option>
+                            {(selectedMonitored.billGroups || [])
+                              .filter((g) => g.paymentStatus !== 'PAID' && g._id !== seat.billGroup)
+                              .map((g) => (
+                                <option key={g._id} value={g._id}>
+                                  {g.groupName}
+                                </option>
+                              ))}
+                          </select>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Create New Bill Group */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', paddingTop: 4, borderTop: '1px dashed var(--color-border)' }}>
+                  <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--color-burgundy-dark)' }}>
+                    New Bill Group:
+                  </span>
+                  {(selectedMonitored.seats || [])
+                    .filter((s) => s.status !== 'OCCUPIED')
+                    .map((s) => {
+                      const checked = newBgSeats.includes(s.seatId);
+                      return (
+                        <label
+                          key={s.seatId}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontSize: '0.78rem',
+                            cursor: 'pointer',
+                            padding: '2px 7px',
+                            borderRadius: 6,
+                            border: '1px solid var(--color-border)',
+                            background: checked ? 'var(--brand-navy)' : '#fff',
+                            color: checked ? '#fff' : 'inherit',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setNewBgSeats((prev) =>
+                                prev.includes(s.seatId) ? prev.filter((x) => x !== s.seatId) : [...prev, s.seatId]
+                              )
+                            }
+                            style={{ display: 'none' }}
+                          />
+                          {s.label}
+                        </label>
+                      );
+                    })}
+                  <input
+                    className="input-field"
+                    style={{ width: 150, padding: '0.32rem 0.55rem', fontSize: '0.8rem' }}
+                    placeholder="Label (auto: Bill A/B)"
+                    value={newBgName}
+                    onChange={(e) => setNewBgName(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={creatingBg || newBgSeats.length === 0}
+                    onClick={async () => {
+                      setCreatingBg(true);
+                      try {
+                        await createTableBillGroup(selectedMonitored.tableNumber, {
+                          seatIds: newBgSeats,
+                          groupName: newBgName,
+                        });
+                        setNewBgSeats([]);
+                        setNewBgName('');
+                      } catch (err) {
+                        showToast(err.message || 'Failed to create bill group.', 'error');
+                      } finally {
+                        setCreatingBg(false);
+                      }
+                    }}
+                  >
+                    {creatingBg ? 'Creating...' : '+ Create Bill Group'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Active Table Session Control & Normal Close */}
+              {selectedMonitored.currentSession || (selectedMonitored.activeOrders?.length || 0) > 0 || selectedMonitored.assignedWaiter ? (
+                <div
+                  style={{
+                    padding: '0.95rem',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--color-surface-elevated)',
+                    border: '1px solid var(--brand-navy)',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '0.85rem',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, color: 'var(--color-burgundy-dark)' }}>
+                      {selectedMonitored.currentSession
+                        ? `Active Session: ${selectedMonitored.currentSession.sessionCode} (#${selectedMonitored.currentSession.sessionNumber})`
+                        : `Active Table Session`}
+                    </div>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--color-muted)', marginTop: 2 }}>
+                      {selectedMonitored.currentSession?.openedAt
+                        ? `Started: ${formatOrderTime(selectedMonitored.currentSession.openedAt)} • `
+                        : ''}
+                      Status: <strong>{selectedMonitored.currentStatus || 'OCCUPIED'}</strong> • Pending Due:{' '}
+                      <strong>{formatCurrency(selectedMonitored.pendingPaymentAmount || 0)}</strong>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    {selectedMonitored.canCloseNormally === false && Number(selectedMonitored.pendingPaymentAmount || 0) > 0 ? (
+                      <>
+                        <select
+                          className="input-field"
+                          style={{ width: 'auto', padding: '0.35rem 0.6rem', fontSize: '0.82rem' }}
+                          value={closePayMethod}
+                          onChange={(e) => setClosePayMethod(e.target.value)}
+                        >
+                          <option value="CASH">CASH</option>
+                          <option value="UPI">UPI</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="btn btn-success btn-sm"
+                          disabled={closingSession}
+                          onClick={async () => {
+                            setClosingSession(true);
+                            try {
+                              await closeTableSession(selectedMonitored.tableNumber, {
+                                collectPayment: true,
+                                paymentMethod: closePayMethod,
+                              });
+                            } catch (err) {
+                              showToast(err.message || 'Failed to close table session.', 'error');
+                            } finally {
+                              setClosingSession(false);
+                            }
+                          }}
+                        >
+                          <CheckCircle2 size={14} />{' '}
+                          {closingSession ? 'Closing...' : 'Collect Remaining & Close Table'}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={closingSession}
+                        onClick={async () => {
+                          setClosingSession(true);
+                          try {
+                            await closeTableSession(selectedMonitored.tableNumber, {
+                              collectPayment: false,
+                            });
+                          } catch (err) {
+                            showToast(err.message || 'Failed to close table session.', 'error');
+                          } finally {
+                            setClosingSession(false);
+                          }
+                        }}
+                      >
+                        <CheckCircle2 size={14} />{' '}
+                        {closingSession ? 'Closing...' : 'Close Table Session (Normal Close)'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Individual Bill Groups Section */}
+              {(selectedMonitored.billGroups || []).length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <h4 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '1.12rem', color: 'var(--color-burgundy-dark)' }}>
+                      Individual Customer Bills ({selectedMonitored.billGroups.length})
+                    </h4>
+                    <strong style={{ color: 'var(--color-burgundy-dark)' }}>
+                      Session Total: {formatCurrency(selectedMonitored.currentSession?.totalAmount ?? selectedMonitored.totalActiveAmount)}
+                    </strong>
+                  </div>
+
+                  {selectedMonitored.billGroups.map((bg) => {
+                    const isPaid = bg.paymentStatus === 'PAID' || bg.status === 'PAID' || bg.status === 'CLOSED';
+                    const bgPayMethod = payMethodByBgId[bg._id] || 'CASH';
+                    const isPaying = payingBgId === bg._id;
+                    return (
+                      <div
+                        key={bg._id}
+                        className="card"
+                        style={{
+                          padding: '0.95rem 1.05rem',
+                          borderLeft: `4px solid ${isPaid ? '#10b981' : 'var(--brand-navy)'}`,
+                          background: isPaid ? '#f8fafc' : 'var(--color-surface-elevated)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.6rem', marginBottom: 8 }}>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: '1.02rem', color: 'var(--color-burgundy-dark)' }}>
+                                {bg.groupName}
+                              </strong>
+                              <span className={`badge ${isPaid ? 'badge-available' : 'badge-gold'}`}>
+                                {isPaid ? 'PAID' : 'PAYMENT PENDING'}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: '0.8rem', color: 'var(--color-muted)', marginTop: 2 }}>
+                              {(bg.seatLabels || []).join(', ')} • ID: {bg.billGroupId}
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            <div style={{ textAlign: 'right', marginRight: 4 }}>
+                              <div style={{ fontSize: '0.72rem', color: 'var(--color-muted)' }}>Bill Total</div>
+                              <strong style={{ fontSize: '1.05rem', color: 'var(--color-burgundy-dark)' }}>
+                                {formatCurrency(bg.totalAmount || 0)}
+                              </strong>
+                            </div>
+                            {!isPaid && (bg.orders || []).length > 0 ? (
+                              <>
+                                <select
+                                  className="input-field"
+                                  style={{ width: 'auto', padding: '0.32rem 0.55rem', fontSize: '0.8rem' }}
+                                  value={bgPayMethod}
+                                  onChange={(e) =>
+                                    setPayMethodByBgId((p) => ({ ...p, [bg._id]: e.target.value }))
+                                  }
+                                >
+                                  <option value="CASH">CASH</option>
+                                  <option value="UPI">UPI</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  className="btn btn-success btn-sm"
+                                  disabled={isPaying}
+                                  onClick={async () => {
+                                    setPayingBgId(bg._id);
+                                    try {
+                                      await payTableBillGroup(selectedMonitored.tableNumber, bg._id, {
+                                        paymentMethod: bgPayMethod,
+                                      });
+                                    } catch (err) {
+                                      showToast(err.message || 'Failed to settle bill group.', 'error');
+                                    } finally {
+                                      setPayingBgId('');
+                                    }
+                                  }}
+                                >
+                                  <CheckCircle2 size={14} />{' '}
+                                  {isPaying ? 'Settling...' : `Settle ${bg.groupName}`}
+                                </button>
+                              </>
+                            ) : isPaid ? (
+                              <span style={{ fontSize: '0.78rem', color: '#047857', fontWeight: 700 }}>
+                                Paid ({bg.paymentMethod || 'SETTLED'})
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        {(bg.orders || []).length === 0 ? (
+                          <div style={{ fontSize: '0.8rem', color: 'var(--color-muted)' }}>
+                            No orders placed in {bg.groupName} yet.
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                            {bg.orders.map((ord) => (
+                              <div
+                                key={ord._id}
+                                style={{
+                                  padding: '0.55rem 0.75rem',
+                                  borderRadius: 8,
+                                  background: '#fff',
+                                  border: '1px solid var(--color-border)',
+                                  fontSize: '0.82rem',
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
+                                  <span>
+                                    <strong>{ord.orderCode}</strong> • {formatOrderTime(ord.createdAt)}
+                                  </span>
+                                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                    <OrderStatusBadge status={ord.orderStatus} paymentStatus={ord.paymentStatus} />
+                                    <PaymentStatusBadge status={ord.paymentStatus} />
+                                    <strong>{formatCurrency(ord.totalAmount)}</strong>
+                                  </div>
+                                </div>
+                                <div style={{ color: 'var(--color-charcoal-soft)' }}>
+                                  {(ord.items || []).map((i) => `${i.productName} × ${i.quantity}`).join(' • ')}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+
               {/* Orders */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.7rem' }}>
@@ -645,15 +1215,34 @@ export default function TableManagementPage() {
                           <span>
                             {ord.paymentMethod} • <strong>{formatCurrency(ord.totalAmount)}</strong>
                           </span>
-                          {ord.paymentStatus === 'PENDING' && ord.orderStatus !== 'CANCELLED' ? (
-                            <button
-                              type="button"
-                              className="btn btn-success btn-sm"
-                              onClick={() => markOrderPaid(ord._id)}
-                            >
-                              <CheckCircle2 size={14} /> Mark Paid
-                            </button>
-                          ) : null}
+                          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                            {ord.paymentStatus === 'PENDING' && ord.orderStatus !== 'CANCELLED' && ord.orderStatus !== 'REJECTED' ? (
+                              <button
+                                type="button"
+                                className="btn btn-success btn-sm"
+                                onClick={() => markOrderPaid(ord._id)}
+                              >
+                                <CheckCircle2 size={14} /> Mark Paid
+                              </button>
+                            ) : null}
+                            {['NEW', 'PENDING', 'ACCEPTED', 'PREPARING'].includes(ord.orderStatus) ? (
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => {
+                                  const reason = window.prompt(
+                                    `Enter reason to cancel order ${ord.orderCode}:`,
+                                    'Cancelled by Admin'
+                                  );
+                                  if (reason && reason.trim()) {
+                                    updateOrderStatus(ord._id, 'CANCELLED', reason.trim());
+                                  }
+                                }}
+                              >
+                                Cancel Order
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
                       </div>
                     ))}

@@ -3,6 +3,7 @@ import {
   TABLE_CAPACITY,
   TABLE_ENGAGEMENT_STATUS,
   TABLE_OCCUPANCY,
+  TABLE_STATUS,
 } from '../constants/tables.js';
 
 const tableSchema = new mongoose.Schema(
@@ -73,6 +74,18 @@ const tableSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'TableAssignment',
       default: null,
+    },
+    currentSessionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'TableSession',
+      default: null,
+      index: true,
+    },
+    currentStatus: {
+      type: String,
+      enum: Object.values(TABLE_STATUS),
+      default: TABLE_STATUS.AVAILABLE,
+      index: true,
     },
     assignedWaiter: {
       type: mongoose.Schema.Types.ObjectId,

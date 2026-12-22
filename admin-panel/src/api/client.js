@@ -412,18 +412,36 @@ export function setAuthToken(token) {
 }
 
 export async function apiRequest(path, options = {}) {
+  const { timeoutMs = 25000, ...fetchOptions } = options;
   const token = getAuthToken();
-  const isFormData = options.body instanceof FormData;
+  const isFormData = fetchOptions.body instanceof FormData;
   const headers = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(options.headers || {}),
+    ...(fetchOptions.headers || {}),
   };
 
-  const response = await fetch(`${getApiBaseUrl()}${path}`, {
-    ...options,
-    headers,
-  });
+  const controller = typeof AbortController !== 'undefined' && !fetchOptions.signal ? new AbortController() : null;
+  const timeoutId =
+    controller && timeoutMs > 0
+      ? window.setTimeout(() => controller.abort(), timeoutMs)
+      : null;
+
+  let response;
+  try {
+    response = await fetch(`${getApiBaseUrl()}${path}`, {
+      ...fetchOptions,
+      headers,
+      signal: fetchOptions.signal || (controller ? controller.signal : undefined),
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Request timed out waiting for server response.');
+    }
+    throw err;
+  } finally {
+    if (timeoutId) window.clearTimeout(timeoutId);
+  }
 
   const payload = await response.json().catch(() => ({
     ok: false,
@@ -445,10 +463,11 @@ export function createRealtimeSocket() {
     auth: (cb) => cb({ token: getAuthToken() }),
     transports: ['websocket', 'polling'],
     autoConnect: true,
+    forceNew: false,
     reconnection: true,
     reconnectionAttempts: Infinity,
-    reconnectionDelay: 1500,
-    reconnectionDelayMax: 8000,
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 5000,
     timeout: 10000,
   });
 }

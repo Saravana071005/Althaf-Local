@@ -37,7 +37,7 @@ import './AdminLayout.css';
 
 const ADMIN_NAV_ITEMS = [
   { to: '/dashboard', label: 'Home / Dashboard', icon: LayoutDashboard },
-  { to: '/products', label: 'Product Management', icon: UtensilsCrossed },
+  { to: '/products', label: 'Products', icon: UtensilsCrossed },
   { to: '/categories', label: 'Categories', icon: Tags },
   { to: '/orders', label: 'Live Orders', icon: ClipboardList },
   { to: '/kitchen', label: 'Chef Kitchen View', icon: ChefHat },

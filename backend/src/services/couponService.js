@@ -31,7 +31,7 @@ export async function loadCouponWithProducts(filter, session = null) {
 
 export async function resolveCartProductsAndBasePricing(
   rawItems,
-  { rejectUnavailable = false, now = new Date() } = {},
+  { rejectUnavailable = false, isWaiterOrder = false, now = new Date() } = {},
   session = null
 ) {
   if (!Array.isArray(rawItems) || rawItems.length === 0) {
@@ -75,7 +75,19 @@ export async function resolveCartProductsAndBasePricing(
     if (!product) {
       throw Object.assign(new Error(`Product ${key} could not be found.`), { statusCode: 404 });
     }
-    if (rejectUnavailable && (product.isDeleted || !product.isVisible)) {
+    if (rejectUnavailable && product.isDeleted) {
+      throw Object.assign(
+        new Error('One of the selected menu items is no longer available.'),
+        { statusCode: 400 }
+      );
+    }
+    if (rejectUnavailable && isWaiterOrder && product.waiterVisible === false) {
+      throw Object.assign(
+        new Error(`"${product.productName}" is hidden from the Waiter menu and cannot be ordered.`),
+        { statusCode: 409 }
+      );
+    }
+    if (rejectUnavailable && !isWaiterOrder && product.isVisible === false) {
       throw Object.assign(
         new Error('One of the selected menu items is no longer available.'),
         { statusCode: 400 }
@@ -108,12 +120,19 @@ export async function getCustomerCouponUsageCount(couponId, normalizedMobile, se
 }
 
 export async function validateCouponAndCalculateOrder(
-  { couponCode, rawItems, customerMobile = '', rejectUnavailable = false, now = new Date() },
+  {
+    couponCode,
+    rawItems,
+    customerMobile = '',
+    rejectUnavailable = false,
+    isWaiterOrder = false,
+    now = new Date(),
+  },
   session = null
 ) {
   const base = await resolveCartProductsAndBasePricing(
     rawItems,
-    { rejectUnavailable, now },
+    { rejectUnavailable, isWaiterOrder, now },
     session
   );
 

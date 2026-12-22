@@ -159,6 +159,8 @@ export function AdminProvider({ children }) {
   const [toasts, setToasts] = useState([]);
   const ordersPollInFlightRef = useRef(false);
   const orderMutationEpochRef = useRef(0);
+  const lastFullSyncAtRef = useRef(0);
+  const recentOrderEventsRef = useRef(new Map());
 
   const dismissToast = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -212,10 +214,6 @@ export function AdminProvider({ children }) {
         monitoringData,
         sett,
         hlth,
-        custData,
-        coupData,
-        chefsList,
-        waitersList,
         notifData,
       ] = await Promise.all([
         apiRequest('/api/products?includeHidden=true'),
@@ -225,10 +223,6 @@ export function AdminProvider({ children }) {
         apiRequest('/api/tables/monitoring').catch(() => null),
         apiRequest('/api/settings'),
         apiRequest('/api/health'),
-        apiRequest('/api/customers').catch(() => null),
-        apiRequest('/api/coupons').catch(() => null),
-        apiRequest('/api/auth/chefs'),
-        apiRequest('/api/auth/waiters'),
         apiRequest('/api/notifications').catch(() => null),
       ]);
       setProducts(prods);
@@ -241,32 +235,45 @@ export function AdminProvider({ children }) {
       }
       setSettings(sett);
       setHealth(hlth);
-      if (Array.isArray(chefsList)) setChefAccounts(chefsList);
-      if (Array.isArray(waitersList)) setWaiterAccounts(waitersList);
-      if (custData) {
-        setCustomers(custData.customers || []);
-        setCustomerSummary(
-          custData.summary || {
-            totalCustomers: 0,
-            totalOrders: 0,
-            totalRevenue: 0,
-            repeatCustomers: 0,
-          }
-        );
-      }
-      if (coupData) {
-        setCoupons(coupData.coupons || []);
-        setCouponSummary(
-          coupData.summary || {
-            totalCoupons: 0,
-            activeCoupons: 0,
-            expiredCoupons: 0,
-            inactiveCoupons: 0,
-            totalUsage: 0,
-            totalDiscountGiven: 0,
-          }
-        );
-      }
+      lastFullSyncAtRef.current = Date.now();
+      setLastSyncedAt(new Date().toISOString());
+      setLoadingData(false);
+
+      // Load secondary management datasets asynchronously without delaying live order / menu paint
+      Promise.all([
+        apiRequest('/api/customers').catch(() => null),
+        apiRequest('/api/coupons').catch(() => null),
+        apiRequest('/api/auth/chefs').catch(() => null),
+        apiRequest('/api/auth/waiters').catch(() => null),
+      ]).then(([custData, coupData, chefsList, waitersList]) => {
+        if (Array.isArray(chefsList)) setChefAccounts(chefsList);
+        if (Array.isArray(waitersList)) setWaiterAccounts(waitersList);
+        if (custData) {
+          setCustomers(custData.customers || []);
+          setCustomerSummary(
+            custData.summary || {
+              totalCustomers: 0,
+              totalOrders: 0,
+              totalRevenue: 0,
+              repeatCustomers: 0,
+            }
+          );
+        }
+        if (coupData) {
+          setCoupons(coupData.coupons || []);
+          setCouponSummary(
+            coupData.summary || {
+              totalCoupons: 0,
+              activeCoupons: 0,
+              expiredCoupons: 0,
+              inactiveCoupons: 0,
+              totalUsage: 0,
+              totalDiscountGiven: 0,
+            }
+          );
+        }
+      });
+
       if (notify) {
         showToast('Synced orders, menu & staff accounts from MongoDB Atlas.', 'success');
       }
@@ -377,15 +384,30 @@ export function AdminProvider({ children }) {
         setOrders((prev) => prev.filter((o) => o._id !== payload.orderId));
       };
 
-      socket.on('connect', pollKitchen);
+      let kitchenInitSkippedFirst = false;
+      const handleKitchenConnect = () => {
+        if (!mounted) return;
+        if (!kitchenInitSkippedFirst && Date.now() - lastFullSyncAtRef.current < 3000) {
+          kitchenInitSkippedFirst = true;
+          return;
+        }
+        pollKitchen();
+      };
+      socket.on('connect', handleKitchenConnect);
       socket.on('kitchen:order:updated', handleKitchenOrderUpdated);
       socket.on('kitchen:order:removed', handleKitchenOrderRemoved);
 
-      const kitchenTimer = window.setInterval(pollKitchen, 3000);
+      let kitchenPollTick = 0;
+      const kitchenTimer = window.setInterval(() => {
+        kitchenPollTick += 1;
+        if (!socket.connected || kitchenPollTick % 8 === 0) {
+          pollKitchen();
+        }
+      }, 3000);
 
       return () => {
         mounted = false;
-        socket.off('connect', pollKitchen);
+        socket.off('connect', handleKitchenConnect);
         socket.off('kitchen:order:updated', handleKitchenOrderUpdated);
         socket.off('kitchen:order:removed', handleKitchenOrderRemoved);
         socket.disconnect();
@@ -394,30 +416,44 @@ export function AdminProvider({ children }) {
     }
 
     // ADMIN role listeners & polling
-    const reloadProducts = () =>
-      apiRequest('/api/products?includeHidden=true')
-        .then((data) => {
-          if (mounted) setProducts(data);
-        })
-        .catch(() => {});
+    let tablesTimer = null;
+    let ordersTimer = null;
+    let productsTimer = null;
+
+    const reloadProducts = () => {
+      if (productsTimer) return;
+      productsTimer = window.setTimeout(() => {
+        productsTimer = null;
+        apiRequest('/api/products?includeHidden=true')
+          .then((data) => {
+            if (mounted) setProducts(data);
+          })
+          .catch(() => {});
+      }, 180);
+    };
     const reloadCategories = () =>
       apiRequest('/api/categories')
         .then((data) => {
           if (mounted) setCategories(data);
         })
         .catch(() => {});
-    const reloadTables = () =>
-      Promise.all([
-        apiRequest('/api/tables'),
-        apiRequest('/api/tables/monitoring').catch(() => null),
-      ])
-        .then(([data, mon]) => {
-          if (!mounted) return;
-          if (data) setTables(data);
-          if (mon) setTableMonitoring(mon);
-        })
-        .catch(() => {});
-    const reloadOrdersAndTables = async () => {
+    const reloadTables = () => {
+      if (tablesTimer) return;
+      tablesTimer = window.setTimeout(() => {
+        tablesTimer = null;
+        Promise.all([
+          apiRequest('/api/tables'),
+          apiRequest('/api/tables/monitoring').catch(() => null),
+        ])
+          .then(([data, mon]) => {
+            if (!mounted) return;
+            if (data) setTables(data);
+            if (mon) setTableMonitoring(mon);
+          })
+          .catch(() => {});
+      }, 200);
+    };
+    const runReloadOrdersAndTables = async () => {
       if (ordersPollInFlightRef.current) return;
       ordersPollInFlightRef.current = true;
       const startEpoch = orderMutationEpochRef.current;
@@ -446,11 +482,33 @@ export function AdminProvider({ children }) {
         ordersPollInFlightRef.current = false;
       }
     };
+    const reloadOrdersAndTables = () => {
+      if (ordersTimer) return;
+      ordersTimer = window.setTimeout(() => {
+        ordersTimer = null;
+        if (mounted) runReloadOrdersAndTables();
+      }, 180);
+    };
 
     const toastedOrderIds = new Set();
 
+    const isDuplicateOrderSocketEvent = (kind, ord) => {
+      if (!ord?._id) return false;
+      const now = Date.now();
+      const sig = `${kind}:${ord._id}:${ord.orderStatus}:${ord.paymentStatus}:${ord.updatedAt || ''}`;
+      const prevAt = recentOrderEventsRef.current.get(sig);
+      if (prevAt && now - prevAt < 800) return true;
+      recentOrderEventsRef.current.set(sig, now);
+      if (recentOrderEventsRef.current.size > 100) {
+        const firstKey = recentOrderEventsRef.current.keys().next().value;
+        if (firstKey) recentOrderEventsRef.current.delete(firstKey);
+      }
+      return false;
+    };
+
     const handleOrderCreated = (payload) => {
       if (!mounted) return;
+      if (isDuplicateOrderSocketEvent('create', payload?.order)) return;
       orderMutationEpochRef.current += 1;
       if (payload?.order) {
         const stampedOrder = {
@@ -472,6 +530,7 @@ export function AdminProvider({ children }) {
 
     const handleOrderUpdated = (payload) => {
       if (!mounted) return;
+      if (isDuplicateOrderSocketEvent('update', payload?.order)) return;
       orderMutationEpochRef.current += 1;
       if (payload?.order) {
         const stampedOrder = {
@@ -536,8 +595,10 @@ export function AdminProvider({ children }) {
     const handleSocketConnect = () => {
       if (!mounted) return;
       setRealtimeStatus('connected');
-      reloadOrdersAndTables();
-      reloadProducts();
+      if (Date.now() - lastFullSyncAtRef.current > 3000) {
+        reloadOrdersAndTables();
+        reloadProducts();
+      }
     };
 
     const handleSocketDisconnect = () => {
@@ -560,8 +621,9 @@ export function AdminProvider({ children }) {
 
     const handleVisibilityChange = () => {
       if (mounted && typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        reloadOrdersAndTables();
-        reloadProducts();
+        if (Date.now() - lastFullSyncAtRef.current > 3000) {
+          reloadOrdersAndTables();
+        }
       }
     };
 
@@ -602,6 +664,18 @@ export function AdminProvider({ children }) {
       reloadOrdersAndTables();
     };
 
+    const handleTableReleasedPendingPayment = (payload) => {
+      if (!mounted) return;
+      const tbl = payload?.tableNumber ? `Table 0${payload.tableNumber}` : 'Table';
+      const amt = Number(payload?.session?.pendingAmount || 0);
+      showToast(
+        `${tbl} released with pending payment (${amt > 0 ? `₹${amt.toFixed(0)}` : 'Unpaid'}). Collect in Table Management.`,
+        'warning'
+      );
+      reloadOrdersAndTables();
+      reloadTables();
+    };
+
     socket.on('connect', handleSocketConnect);
     socket.on('disconnect', handleSocketDisconnect);
     socket.on('connect_error', handleSocketDisconnect);
@@ -617,6 +691,9 @@ export function AdminProvider({ children }) {
     socket.on('notification:updated', handleNotificationUpdated);
     socket.on('table:updated', reloadTables);
     socket.on('table:monitoring:updated', reloadTables);
+    socket.on('table:session:updated', reloadTables);
+    socket.on('table:billgroup:updated', reloadOrdersAndTables);
+    socket.on('table:released_pending_payment', handleTableReleasedPendingPayment);
     socket.on('table:qr:updated', reloadTables);
     socket.on('staff:updated', reloadWaiters);
     socket.on('settings:updated', handleSettingsUpdated);
@@ -633,14 +710,20 @@ export function AdminProvider({ children }) {
     let tickCount = 0;
     const pollTimer = window.setInterval(() => {
       tickCount += 1;
-      reloadOrdersAndTables();
-      if (tickCount % 4 === 0) {
+      // 3s fast fallback when disconnected; 24s light drift reconcile when real-time socket connected
+      if (!socket.connected || tickCount % 8 === 0) {
+        runReloadOrdersAndTables();
+      }
+      if (tickCount % 16 === 0) {
         reloadProducts();
       }
     }, 3000);
 
     return () => {
       mounted = false;
+      if (tablesTimer) window.clearTimeout(tablesTimer);
+      if (ordersTimer) window.clearTimeout(ordersTimer);
+      if (productsTimer) window.clearTimeout(productsTimer);
       socket.off('connect', handleSocketConnect);
       socket.off('disconnect', handleSocketDisconnect);
       socket.off('connect_error', handleSocketDisconnect);
@@ -656,6 +739,9 @@ export function AdminProvider({ children }) {
       socket.off('notification:updated', handleNotificationUpdated);
       socket.off('table:updated', reloadTables);
       socket.off('table:monitoring:updated', reloadTables);
+      socket.off('table:session:updated', reloadTables);
+      socket.off('table:billgroup:updated', reloadOrdersAndTables);
+      socket.off('table:released_pending_payment', handleTableReleasedPendingPayment);
       socket.off('table:qr:updated', reloadTables);
       socket.off('staff:updated', reloadWaiters);
       socket.off('settings:updated', handleSettingsUpdated);
@@ -829,26 +915,37 @@ export function AdminProvider({ children }) {
   );
 
   const renameCategory = useCallback(
-    async (id, name) => {
+    async (id, payloadOrName) => {
+      const payload =
+        typeof payloadOrName === 'string' ? { name: payloadOrName } : payloadOrName || {};
       const updated = await apiRequest(`/api/categories/${id}`, {
         method: 'PUT',
-        body: JSON.stringify({ name }),
+        body: JSON.stringify(payload),
       });
       await Promise.all([
         apiRequest('/api/categories').then(setCategories),
         apiRequest('/api/products?includeHidden=true').then(setProducts),
       ]);
-      showToast(`Category renamed to "${updated.name}".`, 'success');
+      showToast(`Category "${updated.name}" updated.`, 'success');
       return updated;
     },
     [showToast]
   );
 
   const deleteCategory = useCallback(
-    async (id) => {
-      await apiRequest(`/api/categories/${id}`, { method: 'DELETE' });
-      setCategories((prev) => prev.filter((c) => c._id !== id));
-      showToast('Category deleted.', 'info');
+    async (id, reassignToCategoryId = '') => {
+      const result = await apiRequest(`/api/categories/${id}`, {
+        method: 'DELETE',
+        body: JSON.stringify(
+          reassignToCategoryId ? { reassignToCategoryId } : {}
+        ),
+      });
+      await Promise.all([
+        apiRequest('/api/categories').then(setCategories),
+        apiRequest('/api/products?includeHidden=true').then(setProducts),
+      ]);
+      showToast(result?.message || 'Category deleted.', 'info');
+      return result;
     },
     [showToast]
   );
@@ -1363,6 +1460,139 @@ export function AdminProvider({ children }) {
     [showToast]
   );
 
+  const closeTableSession = useCallback(
+    async (tableNumber, { collectPayment = false, paymentMethod = 'CASH' } = {}) => {
+      const data = await apiRequest(`/api/tables/${tableNumber}/close-session`, {
+        method: 'POST',
+        body: JSON.stringify({ collectPayment, paymentMethod }),
+      });
+      await Promise.all([
+        apiRequest('/api/tables').then(setTables).catch(() => {}),
+        apiRequest('/api/orders').then((o) => setOrders(Array.isArray(o) ? o : [])).catch(() => {}),
+        loadTableMonitoring().catch(() => {}),
+      ]);
+      showToast(`Table 0${tableNumber} closed cleanly and is now Available.`, 'success');
+      return data;
+    },
+    [loadTableMonitoring, showToast]
+  );
+
+  const settleReleasedSession = useCallback(
+    async (sessionId, { paymentMethod = 'CASH' } = {}) => {
+      const data = await apiRequest(`/api/tables/sessions/${encodeURIComponent(sessionId)}/settle`, {
+        method: 'POST',
+        body: JSON.stringify({ paymentMethod }),
+      });
+      await Promise.all([
+        apiRequest('/api/tables').then(setTables).catch(() => {}),
+        apiRequest('/api/orders').then((o) => setOrders(Array.isArray(o) ? o : [])).catch(() => {}),
+        loadTableMonitoring().catch(() => {}),
+        apiRequest('/api/notifications?status=ACTIVE')
+          .then((n) => setNotifications(Array.isArray(n?.notifications) ? n.notifications : []))
+          .catch(() => {}),
+      ]);
+      showToast(
+        `Collected payment (${paymentMethod}) & settled released session ${data?.settledSession?.sessionCode || ''}.`,
+        'success'
+      );
+      return data;
+    },
+    [loadTableMonitoring, showToast]
+  );
+
+  const fetchTableReleasePasswordStatus = useCallback(async () => {
+    return apiRequest('/api/settings/table-release-password/status');
+  }, []);
+
+  const updateTableReleasePassword = useCallback(
+    async (tableReleasePassword) => {
+      const res = await apiRequest('/api/settings/table-release-password', {
+        method: 'PUT',
+        body: JSON.stringify({ tableReleasePassword }),
+      });
+      showToast('Admin Table Release Password updated securely.', 'success');
+      return res;
+    },
+    [showToast]
+  );
+
+  const updateTableSeats = useCallback(
+    async (tableNumber, seatCount) => {
+      const data = await apiRequest(`/api/tables/${tableNumber}/seat-count`, {
+        method: 'PATCH',
+        body: JSON.stringify({ seatCount }),
+      });
+      await Promise.all([
+        apiRequest('/api/tables').then(setTables).catch(() => {}),
+        loadTableMonitoring().catch(() => {}),
+      ]);
+      showToast(`Table 0${tableNumber} updated to ${data.seatCount} seats.`, 'success');
+      return data;
+    },
+    [loadTableMonitoring, showToast]
+  );
+
+  const createTableBillGroup = useCallback(
+    async (tableNumber, { seatIds, groupName = '' } = {}) => {
+      const data = await apiRequest(`/api/tables/${tableNumber}/bill-groups`, {
+        method: 'POST',
+        body: JSON.stringify({ seatIds, groupName }),
+      });
+      await Promise.all([
+        apiRequest('/api/tables').then(setTables).catch(() => {}),
+        loadTableMonitoring().catch(() => {}),
+      ]);
+      showToast(`Created ${data?.billGroup?.groupName || 'Bill Group'} on Table 0${tableNumber}.`, 'success');
+      return data;
+    },
+    [loadTableMonitoring, showToast]
+  );
+
+  const moveTableSeat = useCallback(
+    async (tableNumber, { seatId, fromBillGroupId = '', toBillGroupId, confirmed = true } = {}) => {
+      const data = await apiRequest(`/api/tables/${tableNumber}/bill-groups/move-seat`, {
+        method: 'POST',
+        body: JSON.stringify({ seatId, fromBillGroupId, toBillGroupId, confirmed }),
+      });
+      await loadTableMonitoring().catch(() => {});
+      showToast(
+        `Moved Seat ${String(seatId || '').replace(/^S/, '')} to ${data?.toBillGroup?.groupName || 'target bill'}.`,
+        'success'
+      );
+      return data;
+    },
+    [loadTableMonitoring, showToast]
+  );
+
+  const payTableBillGroup = useCallback(
+    async (tableNumber, billGroupId, { paymentMethod = 'CASH' } = {}) => {
+      const data = await apiRequest(
+        `/api/tables/${tableNumber}/bill-groups/${encodeURIComponent(billGroupId)}/pay`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ paymentMethod }),
+        }
+      );
+      await Promise.all([
+        apiRequest('/api/tables').then(setTables).catch(() => {}),
+        apiRequest('/api/orders').then((o) => setOrders(Array.isArray(o) ? o : [])).catch(() => {}),
+        loadTableMonitoring().catch(() => {}),
+        apiRequest('/api/notifications?status=ACTIVE')
+          .then((n) => setNotifications(Array.isArray(n?.notifications) ? n.notifications : []))
+          .catch(() => {}),
+      ]);
+      const gName = data?.settledBillGroup?.groupName || 'Bill Group';
+      showToast(
+        data?.canCloseTableNormally
+          ? `${gName} marked PAID (${paymentMethod}). All bills settled — Table 0${tableNumber} ready to close!`
+          : `${gName} marked PAID (${paymentMethod}). ${data?.remainingUnpaidBillGroups || 0} bill group(s) remaining.`,
+        'success'
+      );
+      return data;
+    },
+    [loadTableMonitoring, showToast]
+  );
+
   const value = useMemo(
     () => ({
       user,
@@ -1445,6 +1675,14 @@ export function AdminProvider({ children }) {
       toggleCustomerQrStatus,
       revokeCustomerQrCode,
       assignTableWaiter,
+      closeTableSession,
+      settleReleasedSession,
+      fetchTableReleasePasswordStatus,
+      updateTableReleasePassword,
+      updateTableSeats,
+      createTableBillGroup,
+      moveTableSeat,
+      payTableBillGroup,
       changeOwnPassword,
       currentApiUrl,
       switchBackendUrl,
@@ -1531,6 +1769,14 @@ export function AdminProvider({ children }) {
       toggleCustomerQrStatus,
       revokeCustomerQrCode,
       assignTableWaiter,
+      closeTableSession,
+      settleReleasedSession,
+      fetchTableReleasePasswordStatus,
+      updateTableReleasePassword,
+      updateTableSeats,
+      createTableBillGroup,
+      moveTableSeat,
+      payTableBillGroup,
       changeOwnPassword,
     ]
   );

@@ -66,6 +66,7 @@ export const ITEM_STATUS_LABELS = {
 export const NOTIFICATION_TYPES = {
   FOOD_SERVING_DELAY: 'FOOD_SERVING_DELAY',
   PAYMENT_PENDING: 'PAYMENT_PENDING',
+  TABLE_RELEASED_PENDING_PAYMENT: 'TABLE_RELEASED_PENDING_PAYMENT',
 };
 
 export function deriveOrderItemStatus(item, parentOrderStatus = '') {

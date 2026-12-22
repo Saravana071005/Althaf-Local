@@ -369,8 +369,9 @@
 }
 
 .product-thumb-box {
-  width: 56px;
-  height: 44px;
+  position: relative;
+  width: 60px;
+  height: 48px;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--border-default);
@@ -379,6 +380,95 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.product-thumb-trigger {
+  position: relative;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.product-thumb-trigger:hover,
+.product-thumb-trigger:focus-visible {
+  border-color: var(--brand-navy);
+}
+
+.product-thumb-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(23, 41, 71, 0.72);
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+}
+
+.product-thumb-trigger:hover .product-thumb-overlay,
+.product-thumb-trigger:focus-visible .product-thumb-overlay {
+  opacity: 1;
+}
+
+.product-name-pencil-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0;
+  transition: all 0.14s ease;
+}
+
+.product-name-pencil-btn:hover {
+  background: var(--brand-navy-tint);
+  border-color: var(--brand-silver);
+  color: var(--brand-navy);
+}
+
+.visibility-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.visibility-pill-btn--shown {
+  background: #eff6ff;
+  color: #1e40af;
+  border-color: #bfdbfe;
+}
+
+.visibility-pill-btn--shown:hover {
+  background: #dbeafe;
+}
+
+.visibility-pill-btn--hidden {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.visibility-pill-btn--hidden:hover {
+  background: #e2e8f0;
 }
 
 .product-row--editing {

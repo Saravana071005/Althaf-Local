@@ -9,11 +9,18 @@ import { TABLE_COUNT } from '../constants/tables.js';
 import { withMongoTransaction } from '../config/db.js';
 import { Category } from '../models/Category.js';
 import { Order } from '../models/Order.js';
+import { BillGroup } from '../models/BillGroup.js';
 import { Product } from '../models/Product.js';
 import { Table } from '../models/Table.js';
+import { TableSession } from '../models/TableSession.js';
+import { TABLE_SESSION_STATUS } from '../constants/tables.js';
+import { cacheGetJson, cacheSetJson } from '../config/redis.js';
 import { measureDbCall } from '../middleware/perfMiddleware.js';
 import { recordAuditLog } from '../services/auditService.js';
-import { getCachedWaiterMenu } from '../services/catalogCacheService.js';
+import {
+  getCachedWaiterMenu,
+  invalidateOperationalCaches,
+} from '../services/catalogCacheService.js';
 import { releaseCouponUsageForOrderInTx } from '../services/couponService.js';
 import { recalculateCustomerTotals } from '../services/customerService.js';
 import {
@@ -31,6 +38,7 @@ import { emitRealtimeEvent, emitRoleEvent, emitWaiterEvent } from '../services/s
 import {
   buildMonitoringPayload,
   closeWaiterTableSession,
+  computeTableCurrentStatus,
   ensureWaiterTableDailyAccess,
   getRestaurantBusinessContext,
   listAuthorizedTablesTodayMap,
@@ -38,6 +46,17 @@ import {
   scanWaiterQrAndAssignTable,
   syncTableStateDoc,
 } from '../services/tableQrService.js';
+import {
+  formatTableSessionSummary,
+  releaseTableWithPendingPayment,
+} from '../services/tableSessionService.js';
+import {
+  buildSeatsMap,
+  createBillGroupForTable,
+  formatBillGroupSummary,
+  moveSeatBetweenBillGroups,
+  recalculateBillGroupTotals,
+} from '../services/billGroupService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
 import { evaluateProductOffer } from '../utils/pricing.js';
 import {
@@ -83,6 +102,7 @@ export const scanWaiterTableQr = asyncHandler(async (req, res) => {
     overrideAssignment: Boolean(overrideAssignment),
   });
 
+  await invalidateOperationalCaches({ includeWaiterAccess: true });
   emitRealtimeEvent('table:updated', { tableNumber: scanRes.tableNumber });
   emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
     tableNumber: scanRes.tableNumber,
@@ -115,6 +135,7 @@ export const selectWaiterTable = asyncHandler(async (req, res) => {
     allowUnassignedClaim: true,
   });
 
+  await invalidateOperationalCaches({ includeWaiterAccess: true });
   emitRealtimeEvent('table:updated', { tableNumber });
   emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', { tableNumber });
 
@@ -131,26 +152,52 @@ export const selectWaiterTable = asyncHandler(async (req, res) => {
     );
   }
 
-  const [menu, activeRawOrders] = await Promise.all([
+  const [menu, activeRawOrders, openSession] = await Promise.all([
     getCachedWaiterMenu(),
     measureDbCall(() =>
       Order.find({
         tableNumber,
         sessionClosedAt: null,
         orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
-        $or: [
-          { orderStatus: { $ne: ORDER_STATUS.SERVED } },
-          { paymentStatus: PAYMENT_STATUS.PENDING },
-        ],
       })
         .sort({ createdAt: -1, _id: -1 })
-        .limit(20)
+        .limit(40)
         .lean()
     ),
+    TableSession.findOne({
+      tableNumber,
+      status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
+    }).lean(),
   ]);
 
-  const activeOrders = activeRawOrders.map(sanitizeOrderForWaiter);
+  const rawBillGroups = openSession
+    ? await BillGroup.find({ sessionId: openSession._id }).sort({ createdAt: 1, _id: 1 }).lean()
+    : [];
+
+  const activeOrders = activeRawOrders
+    .filter((o) => o.orderStatus !== ORDER_STATUS.SERVED || o.paymentStatus === PAYMENT_STATUS.PENDING)
+    .map(sanitizeOrderForWaiter);
+  const allSessionWaiterOrders = openSession
+    ? activeRawOrders
+        .filter((o) => String(o.tableSession || '') === String(openSession._id))
+        .map(sanitizeOrderForWaiter)
+    : activeOrders;
+
+  const billGroups = rawBillGroups.map((bg) => {
+    const idSet = new Set((bg.orderIds || []).map((id) => String(id)));
+    const bgOrders = allSessionWaiterOrders.filter(
+      (o) => String(o.billGroup || '') === String(bg._id) || idSet.has(String(o._id))
+    );
+    return formatBillGroupSummary(bg, bgOrders, { stripSensitivePaymentMeta: true });
+  });
+
   const tableDoc = access.tableDoc;
+  const seatCount = Math.max(1, Math.min(12, Number(tableDoc.capacity || openSession?.seatCount || 4)));
+  const seats = buildSeatsMap(seatCount, rawBillGroups);
+  const currentStatus = computeTableCurrentStatus(tableDoc, activeRawOrders, openSession);
+  const currentSession = openSession
+    ? formatTableSessionSummary(openSession, allSessionWaiterOrders, billGroups)
+    : null;
 
   return sendSuccess(
     res,
@@ -162,7 +209,13 @@ export const selectWaiterTable = asyncHandler(async (req, res) => {
       table: {
         _id: String(tableDoc._id),
         tableNumber,
-        capacity: Number(tableDoc.capacity || 4),
+        capacity: seatCount,
+        seatCount,
+        seats,
+        billGroups,
+        currentStatus,
+        currentSessionId: openSession ? String(openSession._id) : null,
+        currentSession,
         occupancyStatus: tableDoc.occupancyStatus,
         engagementStatus: tableDoc.engagementStatus,
         assignedWaiter: tableDoc.assignedWaiter
@@ -176,6 +229,11 @@ export const selectWaiterTable = asyncHandler(async (req, res) => {
         engagedAt: tableDoc.engagedAt || null,
         activeOrders,
       },
+      seatCount,
+      seats,
+      billGroups,
+      currentStatus,
+      currentSession,
       activeOrders,
       recentOrders: activeOrders.slice(0, 15),
       categories: menu.categories,
@@ -189,6 +247,15 @@ export const selectWaiterTable = asyncHandler(async (req, res) => {
 export const listWaiterTables = asyncHandler(async (req, res) => {
   scheduleBackgroundDelaySweep();
   const isAdmin = req.user.role === 'ADMIN';
+  const dashCacheKey = `waiter:dashboard:${req.user.role}:${String(req.user.id)}`;
+  const cachedDash = await cacheGetJson(dashCacheKey);
+  if (cachedDash) {
+    return sendSuccess(res, {
+      ...cachedDash,
+      serverNow: new Date().toISOString(),
+    });
+  }
+
   const myOrderFilter = isAdmin
     ? { submittedByRole: 'WAITER', createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } }
     : {
@@ -241,11 +308,27 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
     const isAuthorizedToday = Boolean(isAdmin || isDirectlyAssigned || authorizedTodaySet.has(Number(tbl.tableNumber)));
 
     if (isAdmin || isMine) {
+      const waiterOrders = tbl.activeOrders.map(sanitizeOrderForWaiter);
+      const sanitizedGroups = (tbl.billGroups || []).map((bg) => ({
+        ...bg,
+        paymentMethod: undefined,
+        settledById: undefined,
+        settledByName: undefined,
+        orders: (bg.orders || []).map(sanitizeOrderForWaiter),
+      }));
       return {
         ...tbl,
         isAssignedToMe: isMine,
         isAuthorizedToday,
-        activeOrders: tbl.activeOrders.map(sanitizeOrderForWaiter),
+        activeOrders: waiterOrders,
+        billGroups: sanitizedGroups,
+        currentSession: tbl.currentSession
+          ? {
+              ...tbl.currentSession,
+              orders: waiterOrders,
+              billGroups: sanitizedGroups,
+            }
+          : null,
       };
     }
 
@@ -254,6 +337,10 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
       _id: tbl._id,
       tableNumber: tbl.tableNumber,
       capacity: tbl.capacity,
+      seatCount: tbl.seatCount || tbl.capacity || 4,
+      occupiedSeatsCount: (tbl.seats || []).filter((s) => s.status === 'OCCUPIED').length,
+      currentStatus: tbl.currentStatus || 'AVAILABLE',
+      releasedPendingCount: Number(tbl.releasedPendingCount || 0),
       occupancyStatus: tbl.occupancyStatus,
       engagementStatus: tbl.engagementStatus,
       assignedWaiter: tbl.assignedWaiter
@@ -270,7 +357,7 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
     };
   });
 
-  return sendSuccess(res, {
+  const dashPayload = {
     tables,
     myOrders: (myRecentOrders || []).map(sanitizeOrderForWaiter),
     businessDate,
@@ -279,6 +366,11 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
     completedOrdersCount: Number(completedOrdersCount || 0),
     notifications,
     generatedAt: payload.generatedAt,
+  };
+  await cacheSetJson(dashCacheKey, dashPayload, 12);
+
+  return sendSuccess(res, {
+    ...dashPayload,
     serverNow: new Date().toISOString(),
   });
 });
@@ -296,30 +388,56 @@ export const getWaiterTableDetails = asyncHandler(async (req, res) => {
   });
   const tableDoc = access.tableDoc;
 
-  const [menu, activeRawOrders] = await Promise.all([
+  const [menu, activeRawOrders, openSession] = await Promise.all([
     getCachedWaiterMenu(),
     measureDbCall(() =>
       Order.find({
         tableNumber,
         sessionClosedAt: null,
         orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
-        $or: [
-          { orderStatus: { $ne: ORDER_STATUS.SERVED } },
-          { paymentStatus: PAYMENT_STATUS.PENDING },
-        ],
       })
         .sort({ createdAt: -1, _id: -1 })
-        .limit(20)
+        .limit(40)
         .lean()
     ),
+    TableSession.findOne({
+      tableNumber,
+      status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
+    }).lean(),
   ]);
 
-  const activeOrders = activeRawOrders.map(sanitizeOrderForWaiter);
+  const rawBillGroups = openSession
+    ? await BillGroup.find({ sessionId: openSession._id }).sort({ createdAt: 1, _id: 1 }).lean()
+    : [];
+
+  const activeOrders = activeRawOrders
+    .filter((o) => o.orderStatus !== ORDER_STATUS.SERVED || o.paymentStatus === PAYMENT_STATUS.PENDING)
+    .map(sanitizeOrderForWaiter);
+  const allSessionWaiterOrders = openSession
+    ? activeRawOrders
+        .filter((o) => String(o.tableSession || '') === String(openSession._id))
+        .map(sanitizeOrderForWaiter)
+    : activeOrders;
+
+  const billGroups = rawBillGroups.map((bg) => {
+    const idSet = new Set((bg.orderIds || []).map((id) => String(id)));
+    const bgOrders = allSessionWaiterOrders.filter(
+      (o) => String(o.billGroup || '') === String(bg._id) || idSet.has(String(o._id))
+    );
+    return formatBillGroupSummary(bg, bgOrders, { stripSensitivePaymentMeta: true });
+  });
+
   const recentOrders = activeOrders.slice(0, 15);
-  const totalActiveAmount = activeOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
-  const pendingPaymentAmount = activeOrders
+  const totalActiveAmount = allSessionWaiterOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+  const pendingPaymentAmount = activeRawOrders
     .filter((o) => o.paymentStatus === PAYMENT_STATUS.PENDING)
     .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+  const seatCount = Math.max(1, Math.min(12, Number(tableDoc.capacity || openSession?.seatCount || 4)));
+  const seats = buildSeatsMap(seatCount, rawBillGroups);
+  const currentStatus = computeTableCurrentStatus(tableDoc, activeRawOrders, openSession);
+  const currentSession = openSession
+    ? formatTableSessionSummary(openSession, allSessionWaiterOrders, billGroups)
+    : null;
 
   return sendSuccess(res, {
     businessDate: access.businessDate,
@@ -327,7 +445,13 @@ export const getWaiterTableDetails = asyncHandler(async (req, res) => {
     table: {
       _id: String(tableDoc._id),
       tableNumber,
-      capacity: Number(tableDoc.capacity || 4),
+      capacity: seatCount,
+      seatCount,
+      seats,
+      billGroups,
+      currentStatus,
+      currentSessionId: openSession ? String(openSession._id) : null,
+      currentSession,
       occupancyStatus:
         activeOrders.length > 0 ? 'HAS_ACTIVE_ORDER' : tableDoc.occupancyStatus,
       engagementStatus: tableDoc.engagementStatus,
@@ -345,6 +469,11 @@ export const getWaiterTableDetails = asyncHandler(async (req, res) => {
       pendingPaymentAmount,
       activeOrders,
     },
+    seatCount,
+    seats,
+    billGroups,
+    currentStatus,
+    currentSession,
     activeOrders,
     recentOrders,
     categories: menu.categories,
@@ -535,6 +664,7 @@ export const markWaiterOrderServed = asyncHandler(async (req, res) => {
       };
     });
 
+  await invalidateOperationalCaches();
   syncOrderRealtimeEvents(updatedDoc);
   for (const al of txResolvedAlerts) {
     emitNotificationRealtime(al, 'notification:updated');
@@ -663,8 +793,14 @@ export const cancelWaiterOrder = asyncHandler(async (req, res) => {
       if (orderDoc.customer) {
         await recalculateCustomerTotals(orderDoc.customer, session);
       }
-
-      await syncTableStateDoc(orderDoc.tableNumber, { actor: req.user, session });
+      if (orderDoc.billGroup) {
+        await recalculateBillGroupTotals(orderDoc.billGroup, { session });
+      }
+      if (orderDoc.tableSession) {
+        await syncTableStateDoc(orderDoc.tableNumber, { actor: req.user, session });
+      } else {
+        await syncTableStateDoc(orderDoc.tableNumber, { actor: req.user, session });
+      }
 
       await recordAuditLog(
         {
@@ -706,6 +842,7 @@ export const cancelWaiterOrder = asyncHandler(async (req, res) => {
     emitRoleEvent(['ADMIN'], 'customers:updated', { customerId: rawCustomerId });
   }
 
+  await invalidateOperationalCaches();
   syncOrderRealtimeEvents(updatedDoc);
   emitRealtimeEvent('table:updated', { tableNumber: rawTable });
   emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', { tableNumber: rawTable });
@@ -729,6 +866,7 @@ export const closeWaiterTable = asyncHandler(async (req, res) => {
     actorUser: req.user,
   });
 
+  await invalidateOperationalCaches({ includeWaiterAccess: true });
   for (const ord of closeResult.closedOrders) {
     syncOrderRealtimeEvents(ord);
   }
@@ -751,5 +889,162 @@ export const closeWaiterTable = asyncHandler(async (req, res) => {
     closeResult.closedOrders.length > 0
       ? `Closed Table 0${closeResult.tableNumber} (${closeResult.closedOrders.length} order(s) finalized; payment status preserved).`
       : `Closed Table 0${closeResult.tableNumber} session.`
+  );
+});
+
+export const releaseWaiterTableWithPendingPayment = asyncHandler(async (req, res) => {
+  const tableNumber = Number(req.params.tableNumber);
+  const releasePassword = req.body?.releasePassword ?? req.body?.password ?? '';
+  const reason = req.body?.reason || '';
+
+  const releaseRes = await releaseTableWithPendingPayment({
+    tableNumber,
+    actorUser: req.user,
+    releasePassword,
+    reason,
+  });
+
+  await invalidateOperationalCaches({ includeWaiterAccess: true });
+  for (const ord of releaseRes.releasedOrders || []) {
+    syncOrderRealtimeEvents(ord);
+  }
+  if (releaseRes.notification) {
+    emitNotificationRealtime(releaseRes.notification, 'notification:created');
+  }
+  emitRealtimeEvent('table:updated', { tableNumber });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber,
+    releasedPendingPayment: true,
+    sessionCode: releaseRes.releasedSession?.sessionCode || '',
+  });
+  emitRoleEvent(['ADMIN'], 'table:released_pending_payment', {
+    tableNumber,
+    session: releaseRes.releasedSession,
+  });
+  if (req.user?.id) {
+    emitWaiterEvent(req.user.id, 'waiter:table:closed', {
+      tableNumber,
+      releasedPendingPayment: true,
+      sessionCode: releaseRes.releasedSession?.sessionCode || '',
+    });
+  }
+
+  return sendSuccess(
+    res,
+    {
+      tableNumber,
+      releasedSession: releaseRes.releasedSession,
+      table: {
+        tableNumber,
+        currentStatus: releaseRes.table?.currentStatus || 'AVAILABLE',
+      },
+    },
+    `Table 0${tableNumber} released for new customers. Unpaid session ${releaseRes.releasedSession?.sessionCode || ''} preserved in Admin Pending Payment.`
+  );
+});
+
+export const createWaiterBillGroup = asyncHandler(async (req, res) => {
+  const rawParam = String(req.params.tableNumber || '').trim();
+  let tableNumber = Number(rawParam);
+  if (!Number.isInteger(tableNumber) || tableNumber < 1) {
+    const m = /^table\s*0?(\d+)$/i.exec(rawParam);
+    if (m) {
+      tableNumber = Number(m[1]);
+    } else if (/^[a-f\d]{24}$/i.test(rawParam)) {
+      const tblDoc = await Table.findById(rawParam).select('tableNumber').lean();
+      if (tblDoc) tableNumber = Number(tblDoc.tableNumber);
+    }
+  }
+  if (!Number.isInteger(tableNumber) || tableNumber < 1) {
+    return sendError(res, 'Valid table number or tableId is required.', 400);
+  }
+
+  const {
+    tableId = '',
+    sessionId = '',
+    seatIds,
+    seats,
+    groupName = '',
+    label = '',
+    billGroupLabel = '',
+    clientRequestId = '',
+  } = req.body || {};
+
+  if (tableId && String(tableId).trim()) {
+    const cleanTblBody = String(tableId).trim();
+    const numericBody = Number(cleanTblBody);
+    if (Number.isInteger(numericBody) && numericBody !== tableNumber) {
+      return sendError(res, 'Mismatched tableId in request body.', 400);
+    }
+  }
+
+  await ensureWaiterTableDailyAccess({
+    waiterUser: req.user,
+    tableNumber,
+    allowUnassignedClaim: true,
+  });
+
+  const resolvedGroupName = String(groupName || label || billGroupLabel || '').trim();
+  const result = await createBillGroupForTable({
+    tableNumber,
+    sessionId,
+    seatIds: seatIds ?? seats,
+    groupName: resolvedGroupName,
+    clientRequestId,
+    actorUser: req.user,
+  });
+
+  if (!result.deduplicated) {
+    await invalidateOperationalCaches({ includeWaiterAccess: true });
+    emitRealtimeEvent('table:updated', { tableNumber });
+    emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', { tableNumber });
+    emitRoleEvent(['ADMIN', 'WAITER'], 'table:billgroup:updated', {
+      tableNumber,
+      billGroupId: result.billGroup.billGroupId,
+      action: 'created',
+    });
+  }
+
+  return sendSuccess(
+    res,
+    result,
+    `Created ${result.billGroup.groupName} (${result.billGroup.seatLabels.join(', ')}) on Table 0${tableNumber}.`,
+    result.deduplicated ? 200 : 201
+  );
+});
+
+export const moveWaiterTableSeat = asyncHandler(async (req, res) => {
+  const tableNumber = Number(req.params.tableNumber);
+  await ensureWaiterTableDailyAccess({
+    waiterUser: req.user,
+    tableNumber,
+    allowUnassignedClaim: false,
+  });
+
+  const { seatId, fromBillGroupId = '', toBillGroupId, confirmed = false } = req.body || {};
+  const result = await moveSeatBetweenBillGroups({
+    tableNumber,
+    seatId,
+    fromBillGroupId,
+    toBillGroupId,
+    confirmed: Boolean(confirmed),
+    actorUser: req.user,
+  });
+
+  await invalidateOperationalCaches();
+  emitRealtimeEvent('table:updated', { tableNumber });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', { tableNumber });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:billgroup:updated', {
+    tableNumber,
+    seatId: result.seatId,
+    action: 'seat_moved',
+  });
+
+  return sendSuccess(
+    res,
+    result,
+    result.moved
+      ? `Moved Seat ${result.seatId.replace(/^S/, '')} to ${result.toBillGroup?.groupName}.`
+      : `Seat is already in ${result.toBillGroup?.groupName}.`
   );
 });

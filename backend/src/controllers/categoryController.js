@@ -190,8 +190,12 @@ export const deleteCategory = asyncHandler(async (req, res) => {
   if (!mongoose.Types.ObjectId.isValid(catId)) {
     return sendError(res, 'Category not found.', 404);
   }
+  const reassignToCategoryId = String(
+    req.body?.reassignToCategoryId || req.query?.reassignToCategoryId || ''
+  ).trim();
 
-  await withMongoTransaction(async (session) => {
+  const deletionOutcome = await withMongoTransaction(async (session) => {
+    const opts = session ? { session } : {};
     const existing = await Category.findById(catId).session(session);
     if (!existing) {
       throw Object.assign(new Error('Category not found.'), { statusCode: 404 });
@@ -201,13 +205,37 @@ export const deleteCategory = asyncHandler(async (req, res) => {
       categoryId: existing._id,
       isDeleted: { $ne: true },
     }).session(session);
+
+    let reassignedTo = null;
     if (productCount > 0) {
-      throw Object.assign(
-        new Error(
-          `Cannot delete "${existing.name}" while ${productCount} product(s) still belong to it.`
-        ),
-        { statusCode: 409 }
+      if (!reassignToCategoryId || !mongoose.Types.ObjectId.isValid(reassignToCategoryId)) {
+        throw Object.assign(
+          new Error(
+            `Cannot delete "${existing.name}" while ${productCount} product(s) still belong to it. Select a replacement category to safely reassign them.`
+          ),
+          { statusCode: 409 }
+        );
+      }
+      if (reassignToCategoryId === String(existing._id)) {
+        throw Object.assign(
+          new Error('Replacement category must be different from the category being deleted.'),
+          { statusCode: 400 }
+        );
+      }
+
+      const targetCategory = await Category.findById(reassignToCategoryId).session(session);
+      if (!targetCategory) {
+        throw Object.assign(new Error('Selected replacement category was not found.'), {
+          statusCode: 404,
+        });
+      }
+
+      await Product.updateMany(
+        { categoryId: existing._id },
+        { $set: { categoryId: targetCategory._id } },
+        opts
       );
+      reassignedTo = { _id: String(targetCategory._id), name: targetCategory.name };
     }
 
     await Category.deleteOne({ _id: existing._id }).session(session);
@@ -218,15 +246,25 @@ export const deleteCategory = asyncHandler(async (req, res) => {
         action: 'CATEGORY_DELETED',
         entityType: 'CATEGORY',
         entityId: String(existing._id),
-        summary: `Deleted category "${existing.name}"`,
+        summary: reassignedTo
+          ? `Deleted category "${existing.name}" and reassigned ${productCount} product(s) to "${reassignedTo.name}"`
+          : `Deleted category "${existing.name}"`,
       },
       session
     );
+
+    return { reassignedCount: productCount, reassignedTo };
   });
 
   emitRealtimeEvent('categories:updated', { action: 'deleted', categoryId: catId });
   emitRealtimeEvent('menu:updated', { reason: 'category_deleted' });
   await invalidateCatalogCaches();
 
-  return sendSuccess(res, { deletedId: catId }, 'Category deleted.');
+  return sendSuccess(
+    res,
+    { deletedId: catId, ...deletionOutcome },
+    deletionOutcome.reassignedTo
+      ? `Category deleted and ${deletionOutcome.reassignedCount} product(s) reassigned to "${deletionOutcome.reassignedTo.name}".`
+      : 'Category deleted.'
+  );
 });

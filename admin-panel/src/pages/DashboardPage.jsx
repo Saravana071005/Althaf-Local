@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { LiveHmsTimer, LiveShortDuration, useSharedNowMs } from '../components/LiveTimers';
 import { Link } from 'react-router-dom';
 import {
   UtensilsCrossed,
@@ -126,6 +127,7 @@ function computeOrderTiming(order, nowMs) {
   const elapsedMs = Number.isFinite(startMs) ? Math.max(0, effectiveNow - startMs) : 0;
 
   return {
+    startIso,
     elapsedFormatted: formatDurationHMS(elapsedMs),
     isAwaitingAcceptance: [ORDER_STATUS.NEW, ORDER_STATUS.PENDING].includes(status),
     isAwaitingPayment: isServed && !isPaid && !order.sessionClosedAt,
@@ -134,7 +136,8 @@ function computeOrderTiming(order, nowMs) {
   };
 }
 
-function FoodSnapshotTooltip({ order, onClose, nowMs = Date.now(), thresholdMinutes = 8 }) {
+function FoodSnapshotTooltip({ order, onClose, thresholdMinutes = 8 }) {
+  const nowMs = useSharedNowMs(Boolean(order));
   if (!order) return null;
   const thresholdMs = Math.max(1, Number(thresholdMinutes || 8)) * 60 * 1000;
   return (
@@ -243,15 +246,6 @@ export default function DashboardPage() {
   } = useAdmin();
 
   const servingThresholdMinutes = Number(settings?.servingDelayThresholdMinutes || 8);
-
-  // 1-second tick for real-time HH:MM:SS timers driven by server timestamps
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   // Integrated drilldown panel: null | 'REVENUE' | 'PRODUCTS_ALL' | 'PRODUCTS_AVAILABLE' | 'PRODUCTS_LIMITED' | 'PRODUCTS_UNAVAILABLE'
   const [activeDrilldown, setActiveDrilldown] = useState(null);
@@ -957,7 +951,6 @@ export default function DashboardPage() {
           >
             {activeNotifications.map((n) => {
               const isDelay = n.type === NOTIFICATION_TYPES.FOOD_SERVING_DELAY;
-              const waitMs = isDelay && n.kitchenReadyAt ? Math.max(0, nowMs - Date.parse(n.kitchenReadyAt)) : 0;
               return (
                 <div
                   key={n._id}
@@ -984,7 +977,7 @@ export default function DashboardPage() {
                     <strong style={{ color: 'var(--brand-navy)' }}>{n.message}</strong>
                     {isDelay && n.kitchenReadyAt ? (
                       <span style={{ color: '#b91c1c', fontWeight: 700, fontSize: '0.76rem' }}>
-                        (Ready {formatOrderTime(n.kitchenReadyAt)} • {formatWaitDurationShort(waitMs)})
+                        (Ready {formatOrderTime(n.kitchenReadyAt)} • <LiveShortDuration startIso={n.kitchenReadyAt} />)
                       </span>
                     ) : null}
                   </div>
@@ -1108,7 +1101,8 @@ export default function DashboardPage() {
                 </thead>
                 <tbody>
                   {visibleLiveOrders.map((order) => {
-                    const timing = computeOrderTiming(order, nowMs);
+                    const renderNowMs = Date.now();
+                    const timing = computeOrderTiming(order, renderNowMs);
                     const isPaid = order.paymentStatus === PAYMENT_STATUS.PAID;
                     const isCancelledOrRejected =
                       order.orderStatus === ORDER_STATUS.CANCELLED ||
@@ -1127,7 +1121,7 @@ export default function DashboardPage() {
                       const st = deriveOrderItemStatus(it, order.orderStatus);
                       if (it.delayExceeded) return true;
                       if (st === ITEM_STATUS.READY && it.kitchenReadyAt) {
-                        return nowMs - Date.parse(it.kitchenReadyAt) >= thresholdMs;
+                        return renderNowMs - Date.parse(it.kitchenReadyAt) >= thresholdMs;
                       }
                       return false;
                     });
@@ -1203,7 +1197,7 @@ export default function DashboardPage() {
                                   const readyMs = item.kitchenReadyAt ? Date.parse(item.kitchenReadyAt) : NaN;
                                   const servedMs = item.servedAt ? Date.parse(item.servedAt) : NaN;
                                   const waitMs = Number.isFinite(readyMs)
-                                    ? Math.max(0, (Number.isFinite(servedMs) ? servedMs : nowMs) - readyMs)
+                                    ? Math.max(0, (Number.isFinite(servedMs) ? servedMs : renderNowMs) - readyMs)
                                     : 0;
                                   const isItemDelayed =
                                     Boolean(item.delayExceeded) ||
@@ -1238,7 +1232,11 @@ export default function DashboardPage() {
                                       {item.kitchenReadyAt ? (
                                         <span style={{ fontSize: '0.68rem', color: isItemDelayed ? '#b91c1c' : 'var(--text-secondary)' }}>
                                           Ready {formatOrderTime(item.kitchenReadyAt)}
-                                          {item.servedAt ? ` • Served ${formatOrderTime(item.servedAt)} (${formatWaitDurationShort(waitMs)})` : ` (${formatWaitDurationShort(waitMs)})`}
+                                          {item.servedAt ? (
+                                            ` • Served ${formatOrderTime(item.servedAt)} (${formatWaitDurationShort(waitMs)})`
+                                          ) : (
+                                            <LiveShortDuration startIso={item.kitchenReadyAt} prefix=" (" suffix=")" />
+                                          )}
                                         </span>
                                       ) : null}
                                     </div>
@@ -1253,7 +1251,6 @@ export default function DashboardPage() {
                             {isHovered ? (
                               <FoodSnapshotTooltip
                                 order={order}
-                                nowMs={nowMs}
                                 thresholdMinutes={servingThresholdMinutes}
                               />
                             ) : null}
@@ -1263,9 +1260,12 @@ export default function DashboardPage() {
                         {/* 5. Order Status */}
                         <td>{renderOrderStatusColumn(order)}</td>
 
-                        {/* 6. Live Timer (HH:MM:SS from server timestamp) */}
+                        {/* 6. Live Timer (HH:MM:SS isolated per-row timer) */}
                         <td>
-                          <div
+                          <LiveHmsTimer
+                            startIso={timing.startIso}
+                            endIso={timing.endIso}
+                            isTerminal={timing.isTerminal}
                             className={`live-timer-readout ${
                               timing.isTerminal
                                 ? 'live-timer-readout--done'
@@ -1273,9 +1273,7 @@ export default function DashboardPage() {
                                   ? 'live-timer-readout--waiting'
                                   : 'live-timer-readout--running'
                             }`}
-                          >
-                            {timing.elapsedFormatted}
-                          </div>
+                          />
                           <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginTop: 2 }}>
                             {timing.isTerminal
                               ? 'Finalized'
@@ -1444,7 +1442,6 @@ export default function DashboardPage() {
           <div style={{ width: '100%', maxWidth: 430 }}>
             <FoodSnapshotTooltip
               order={pinnedFoodOrder}
-              nowMs={nowMs}
               thresholdMinutes={servingThresholdMinutes}
               onClose={() => setPinnedFoodOrder(null)}
             />

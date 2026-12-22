@@ -12,10 +12,19 @@ import {
 import { PAYMENT_METHODS, PAYMENT_STATUS } from '../constants/payment.js';
 import { TABLE_COUNT, TABLE_OCCUPANCY } from '../constants/tables.js';
 import { withMongoTransaction } from '../config/db.js';
-import { acquireIdempotencyLock, releaseIdempotencyLock } from '../config/redis.js';
+import {
+  acquireIdempotencyLock,
+  cacheGetJson,
+  cacheSetJson,
+  releaseIdempotencyLock,
+} from '../config/redis.js';
+import { measureDbCall } from '../middleware/perfMiddleware.js';
+import { BillGroup } from '../models/BillGroup.js';
 import { Order } from '../models/Order.js';
 import { Table } from '../models/Table.js';
+import { TableSession } from '../models/TableSession.js';
 import { recordAuditLog } from '../services/auditService.js';
+import { invalidateOperationalCaches } from '../services/catalogCacheService.js';
 import {
   claimCouponUsageInTx,
   releaseCouponUsageForOrderInTx,
@@ -30,6 +39,7 @@ import {
   getStableOrderItemKey,
   resolveItemDelayNotifications,
   resolvePaymentPendingNotifications,
+  scheduleBackgroundDelaySweep,
 } from '../services/notificationService.js';
 import {
   emitOrderRoomEvent,
@@ -40,6 +50,16 @@ import {
   markLocalOrderEmit,
 } from '../services/socketService.js';
 import { syncTableStateDoc, validateCustomerDiningQr, getRestaurantBusinessContext } from '../services/tableQrService.js';
+import {
+  getOrCreateActiveTableSession,
+  recalculateTableSessionTotals,
+} from '../services/tableSessionService.js';
+import {
+  formatSeatId,
+  parseSeatNumber,
+  recalculateBillGroupTotals,
+  resolveOrCreateBillGroupForOrder,
+} from '../services/billGroupService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
 import {
   generateCancellationToken,
@@ -91,6 +111,16 @@ export function sanitizeOrderForResponse(doc) {
   if (copy.assignedWaiter) {
     copy.assignedWaiter = String(copy.assignedWaiter._id || copy.assignedWaiter);
   }
+  if (copy.tableSession) {
+    copy.tableSession = String(copy.tableSession._id || copy.tableSession);
+  }
+  copy.tableSessionCode = copy.tableSessionCode || '';
+  if (copy.billGroup) {
+    copy.billGroup = String(copy.billGroup._id || copy.billGroup);
+  }
+  copy.billGroupId = copy.billGroupId || '';
+  copy.billGroupName = copy.billGroupName || '';
+  copy.seatIds = Array.isArray(copy.seatIds) ? copy.seatIds : [];
   if (copy.appliedCoupon?.couponId) {
     copy.appliedCoupon = {
       ...copy.appliedCoupon,
@@ -296,6 +326,11 @@ export async function executeCreateOrderCore({
     privacyAccepted,
     preferences,
     clientRequestId,
+    billGroupId,
+    seatIds,
+    seatId,
+    createBillGroup,
+    groupName,
   } = body || {};
 
   const normalizedType = orderType === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINING';
@@ -365,6 +400,7 @@ export async function executeCreateOrderCore({
   const normalizedPricingItems = items.map((entry) => ({
     productId: entry.product || entry._id || entry.productId,
     quantity: entry.quantity,
+    seatId: entry.seatId || '',
   }));
 
   const cleanClientRequestId = String(clientRequestId || '').trim().slice(0, 80);
@@ -449,6 +485,7 @@ export async function executeCreateOrderCore({
           rawItems: normalizedPricingItems,
           customerMobile: finalCustomerMobile || null,
           rejectUnavailable: true,
+          isWaiterOrder,
         },
         session
       );
@@ -489,7 +526,44 @@ export async function executeCreateOrderCore({
 
       const { businessDate } = await getRestaurantBusinessContext(session, orderTimestamp);
 
+      const requestedSeatList = Array.isArray(seatIds) && seatIds.length > 0
+        ? seatIds
+        : seatId
+          ? [seatId]
+          : [];
+
+      let resolvedSessionDoc = null;
+      let resolvedBillGroupDoc = null;
+      let effectiveSeatIds = [];
+
+      if (normalizedType === 'DINING' && parsedTable) {
+        const sessRes = await getOrCreateActiveTableSession({
+          tableNumber: parsedTable,
+          actorUser,
+          openedByRole: isWaiterOrder ? (actorUser?.role || 'WAITER') : 'CUSTOMER',
+          session,
+          now: orderTimestamp,
+        });
+        resolvedSessionDoc = sessRes.sessionDoc;
+
+        const bgRes = await resolveOrCreateBillGroupForOrder({
+          tableNumber: parsedTable,
+          sessionDoc: resolvedSessionDoc,
+          billGroupIdParam: billGroupId || '',
+          seatIdsParam: requestedSeatList,
+          groupName: groupName || '',
+          createBillGroup: Boolean(createBillGroup),
+          actorUser,
+          isWaiterOrder,
+          session,
+          now: orderTimestamp,
+        });
+        resolvedBillGroupDoc = bgRes.billGroupDoc;
+        effectiveSeatIds = bgRes.effectiveSeatIds || [];
+      }
+
       const snap = pricing.appliedCouponSnapshot;
+      const defaultOrderSeatId = effectiveSeatIds[0] || '';
       const [inserted] = await Order.create(
         [
           {
@@ -497,31 +571,46 @@ export async function executeCreateOrderCore({
             orderType: normalizedType,
             tableNumber: parsedTable,
             tableSessionId: activeTableSessionId,
+            tableSession: resolvedSessionDoc?._id || null,
+            tableSessionCode: resolvedSessionDoc?.sessionCode || '',
+            billGroup: resolvedBillGroupDoc?._id || null,
+            billGroupId: resolvedBillGroupDoc?.billGroupId || '',
+            billGroupName: resolvedBillGroupDoc?.groupName || '',
+            seatIds: effectiveSeatIds,
             businessDate,
             customer: customerDoc?._id || null,
             customerName: finalCustomerName,
             customerMobile: finalCustomerMobile,
-            items: pricing.items.map((it) => ({
-              itemId: new mongoose.Types.ObjectId().toString(),
-              product: mongoose.Types.ObjectId.isValid(String(it.product))
-                ? new mongoose.Types.ObjectId(String(it.product))
-                : null,
-              productId: it.productId,
-              productName: it.productName,
-              categoryName: it.categoryName || '',
-              originalUnitPrice: it.originalUnitPrice ?? null,
-              unitPrice: it.unitPrice,
-              hasOffer: Boolean(it.hasOffer),
-              offerLabel: it.offerLabel || '',
-              offerSavingsPerUnit: it.offerSavingsPerUnit || 0,
-              offerSavingsTotal: it.offerSavingsTotal || 0,
-              couponDiscountShare: it.couponDiscountShare || 0,
-              quantity: it.quantity,
-              lineTotal: it.lineTotal,
-              finalLineTotal: it.finalLineTotal ?? it.lineTotal,
-              itemStatus: ITEM_STATUS.PENDING,
-              servedQuantity: 0,
-            })),
+            items: pricing.items.map((it, idx) => {
+              const rawItemSeat = normalizedPricingItems[idx]?.seatId || seatId || defaultOrderSeatId;
+              const parsedItemSeatNum = parseSeatNumber(rawItemSeat);
+              const canonicalItemSeat = Number.isInteger(parsedItemSeatNum) && parsedItemSeatNum >= 1
+                ? formatSeatId(parsedItemSeatNum)
+                : defaultOrderSeatId;
+              return {
+                itemId: new mongoose.Types.ObjectId().toString(),
+                product: mongoose.Types.ObjectId.isValid(String(it.product))
+                  ? new mongoose.Types.ObjectId(String(it.product))
+                  : null,
+                productId: it.productId,
+                productName: it.productName,
+                categoryName: it.categoryName || '',
+                originalUnitPrice: it.originalUnitPrice ?? null,
+                unitPrice: it.unitPrice,
+                hasOffer: Boolean(it.hasOffer),
+                offerLabel: it.offerLabel || '',
+                offerSavingsPerUnit: it.offerSavingsPerUnit || 0,
+                offerSavingsTotal: it.offerSavingsTotal || 0,
+                couponDiscountShare: it.couponDiscountShare || 0,
+                quantity: it.quantity,
+                lineTotal: it.lineTotal,
+                finalLineTotal: it.finalLineTotal ?? it.lineTotal,
+                itemStatus: ITEM_STATUS.PENDING,
+                servedQuantity: 0,
+                seatId: canonicalItemSeat,
+                billGroupId: resolvedBillGroupDoc?.billGroupId || '',
+              };
+            }),
             originalSubtotalAmount: pricing.originalSubtotalAmount,
             productOfferDiscountAmount: pricing.productOfferDiscountAmount,
             eligibleSubtotalAmount: pricing.eligibleSubtotal,
@@ -567,7 +656,32 @@ export async function executeCreateOrderCore({
         opts
       );
 
-      if (parsedTable) {
+      if (normalizedType === 'DINING' && parsedTable && resolvedSessionDoc) {
+        if (resolvedBillGroupDoc) {
+          await BillGroup.updateOne(
+            { _id: resolvedBillGroupDoc._id },
+            { $addToSet: { orderIds: inserted._id } },
+            opts
+          );
+          await recalculateBillGroupTotals(resolvedBillGroupDoc._id, {
+            session,
+            now: orderTimestamp,
+          });
+        }
+        await TableSession.updateOne(
+          { _id: resolvedSessionDoc._id },
+          {
+            $addToSet: {
+              orderIds: inserted._id,
+              ...(resolvedBillGroupDoc ? { billGroupIds: resolvedBillGroupDoc._id } : {}),
+            },
+          },
+          opts
+        );
+        await recalculateTableSessionTotals(resolvedSessionDoc._id, {
+          session,
+          now: orderTimestamp,
+        });
         await refreshTableOccupancy(parsedTable, session, actorUser);
       }
 
@@ -594,6 +708,7 @@ export async function executeCreateOrderCore({
       };
     });
 
+    await invalidateOperationalCaches();
     const sanitizedAdminOrder = sanitizeOrderForResponse(txRes.createdOrder);
     markLocalOrderEmit(txRes.createdOrder._id, 'created');
     emitRoleEvent(['ADMIN'], 'new_order', { order: sanitizedAdminOrder });
@@ -617,6 +732,13 @@ export async function executeCreateOrderCore({
       emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
         tableNumber: txRes.parsedTable,
       });
+      if (txRes.createdOrder.billGroupId) {
+        emitRoleEvent(['ADMIN', 'WAITER'], 'table:billgroup:updated', {
+          tableNumber: txRes.parsedTable,
+          billGroupId: txRes.createdOrder.billGroupId,
+          orderId: String(txRes.createdOrder._id),
+        });
+      }
     }
     if (txRes.createdOrder.assignedWaiter) {
       emitWaiterEvent(txRes.createdOrder.assignedWaiter, 'waiter:order:submitted', {
@@ -667,10 +789,19 @@ export const createOrder = asyncHandler(async (req, res) => {
 });
 
 export const listOrders = asyncHandler(async (req, res) => {
-  await evaluateDelayAndPaymentNotifications().catch(() => {});
-  const { status, tableNumber, search, limit, page } = req.query;
-  const filter = {};
+  scheduleBackgroundDelaySweep();
+  const { status, tableNumber, search, limit, page, all } = req.query;
+  const isDefaultUnfiltered =
+    !status && !tableNumber && !search && !limit && !page && String(all || '') !== '1';
 
+  if (isDefaultUnfiltered) {
+    const cached = await cacheGetJson('orders:admin:list:default');
+    if (cached) {
+      return sendSuccess(res, cached);
+    }
+  }
+
+  const filter = {};
   if (tableNumber && Number.isInteger(Number(tableNumber))) {
     filter.tableNumber = Number(tableNumber);
   }
@@ -693,25 +824,27 @@ export const listOrders = asyncHandler(async (req, res) => {
   if (Number.isInteger(parsedLimit) && parsedLimit > 0 && parsedLimit <= 500) {
     const safePage = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
     query = query.skip((safePage - 1) * parsedLimit).limit(parsedLimit);
+  } else if (String(all || '') !== '1') {
+    query = query.limit(250);
   }
 
-  const rawOrders = await query.lean();
+  const rawOrders = await measureDbCall(() => query.lean());
   const now = new Date();
   const unreceivedAdminIds = rawOrders
     .filter((o) => !o.adminReceivedAt && [ORDER_STATUS.NEW, ORDER_STATUS.PENDING].includes(o.orderStatus))
     .map((o) => o._id);
 
   if (unreceivedAdminIds.length > 0) {
-    await Order.updateMany(
-      { _id: { $in: unreceivedAdminIds }, adminReceivedAt: null },
-      { $set: { adminReceivedAt: now } }
-    );
     const idSet = new Set(unreceivedAdminIds.map(String));
     for (const o of rawOrders) {
       if (idSet.has(String(o._id))) {
         o.adminReceivedAt = now;
       }
     }
+    Order.updateMany(
+      { _id: { $in: unreceivedAdminIds }, adminReceivedAt: null },
+      { $set: { adminReceivedAt: now } }
+    ).catch(() => {});
   }
 
   let sanitized = rawOrders.map(sanitizeOrderForResponse);
@@ -720,11 +853,27 @@ export const listOrders = asyncHandler(async (req, res) => {
     sanitized = sanitized.filter((o) => o.orderStatus === normalizedFilter);
   }
 
+  if (isDefaultUnfiltered) {
+    await cacheSetJson('orders:admin:list:default', sanitized, 20);
+  }
+
   return sendSuccess(res, sanitized);
 });
 
 export const listKitchenOrders = asyncHandler(async (req, res) => {
   const { status, tableNumber } = req.query;
+  const isDefaultQueue = !status && !tableNumber;
+  if (isDefaultQueue) {
+    const cached = await cacheGetJson('orders:kitchen:queue:all');
+    if (cached) {
+      const nowIso = new Date().toISOString();
+      return sendSuccess(
+        res,
+        cached.map((o) => ({ ...o, serverNow: nowIso }))
+      );
+    }
+  }
+
   const filter = {
     orderStatus: { $in: CHEF_VISIBLE_STATUSES },
   };
@@ -736,9 +885,11 @@ export const listKitchenOrders = asyncHandler(async (req, res) => {
     filter.tableNumber = Number(tableNumber);
   }
 
-  const rawOrders = await Order.find(filter)
-    .sort({ acceptedAt: 1, createdAt: 1 })
-    .lean();
+  const rawOrders = await measureDbCall(() =>
+    Order.find(filter)
+      .sort({ acceptedAt: 1, createdAt: 1 })
+      .lean()
+  );
 
   const now = new Date();
   const unreceivedChefIds = rawOrders
@@ -746,21 +897,25 @@ export const listKitchenOrders = asyncHandler(async (req, res) => {
     .map((o) => o._id);
 
   if (unreceivedChefIds.length > 0) {
-    await Order.updateMany(
-      { _id: { $in: unreceivedChefIds }, chefReceivedAt: null },
-      { $set: { chefReceivedAt: now } }
-    );
     const idSet = new Set(unreceivedChefIds.map(String));
     for (const o of rawOrders) {
       if (idSet.has(String(o._id))) {
         o.chefReceivedAt = now;
       }
     }
+    Order.updateMany(
+      { _id: { $in: unreceivedChefIds }, chefReceivedAt: null },
+      { $set: { chefReceivedAt: now } }
+    ).catch(() => {});
   }
 
   const sanitized = rawOrders
     .map(sanitizeOrderForKitchen)
     .filter((ord) => isKitchenVisibleStatus(ord.orderStatus));
+
+  if (isDefaultQueue) {
+    await cacheSetJson('orders:kitchen:queue:all', sanitized, 15);
+  }
 
   return sendSuccess(res, sanitized);
 });
@@ -977,6 +1132,9 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
       if (targetStatus === ORDER_STATUS.CANCELLED) {
         orderDoc.cancelledAt = now;
         orderDoc.cancelledBy = 'ADMIN';
+        if (reason) {
+          orderDoc.cancelledReason = String(reason).trim().slice(0, 200);
+        }
         if (Array.isArray(orderDoc.items)) {
           for (const it of orderDoc.items) {
             it.itemStatus = ITEM_STATUS.CANCELLED;
@@ -1006,6 +1164,12 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
         released = await releaseCouponUsageForOrderInTx(orderDoc, session);
         if (orderDoc.customer) {
           await recalculateCustomerTotals(orderDoc.customer, session);
+        }
+        if (orderDoc.billGroup) {
+          await recalculateBillGroupTotals(orderDoc.billGroup, { session });
+        }
+        if (orderDoc.tableSession) {
+          await recalculateTableSessionTotals(orderDoc.tableSession, { session });
         }
       }
 
@@ -1054,6 +1218,7 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
 
   const sanitized = sanitizeOrderForResponse(updatedDoc);
   syncOrderRealtimeEvents(updatedDoc);
+  await invalidateOperationalCaches();
   if (rawTable) {
     emitRealtimeEvent('table:updated', { tableNumber: rawTable });
   }
@@ -1282,6 +1447,7 @@ export async function serveOrderItemCore({
     });
 
   syncOrderRealtimeEvents(updatedDoc);
+  await invalidateOperationalCaches();
   for (const al of txResolvedAlerts) {
     emitNotificationRealtime(al, 'notification:updated');
   }
@@ -1428,6 +1594,7 @@ export const updateKitchenOrderItemStatus = asyncHandler(async (req, res) => {
   });
 
   syncOrderRealtimeEvents(updatedDoc);
+  await invalidateOperationalCaches();
   if (updatedDoc.tableNumber) {
     emitRealtimeEvent('table:updated', { tableNumber: updatedDoc.tableNumber });
   }
@@ -1544,6 +1711,7 @@ export const updateKitchenOrderStatus = asyncHandler(async (req, res) => {
   const { updatedDoc, becameReady } = kitchenTxResult;
   const sanitizedKitchen = sanitizeOrderForKitchen(updatedDoc);
   syncOrderRealtimeEvents(updatedDoc);
+  await invalidateOperationalCaches();
   if (updatedDoc.tableNumber) {
     emitRealtimeEvent('table:updated', { tableNumber: updatedDoc.tableNumber });
   }
@@ -1609,6 +1777,12 @@ export const cancelOrderByCustomer = asyncHandler(async (req, res) => {
       if (orderDoc.customer) {
         await recalculateCustomerTotals(orderDoc.customer, session);
       }
+      if (orderDoc.billGroup) {
+        await recalculateBillGroupTotals(orderDoc.billGroup, { session });
+      }
+      if (orderDoc.tableSession) {
+        await recalculateTableSessionTotals(orderDoc.tableSession, { session });
+      }
       if (orderDoc.tableNumber) {
         await refreshTableOccupancy(orderDoc.tableNumber, session, req.user);
       }
@@ -1634,6 +1808,7 @@ export const cancelOrderByCustomer = asyncHandler(async (req, res) => {
 
   const sanitizedPublic = sanitizeOrderForPublic(updatedDoc);
   syncOrderRealtimeEvents(updatedDoc);
+  await invalidateOperationalCaches();
   if (rawTable) {
     emitRealtimeEvent('table:updated', { tableNumber: rawTable });
   }

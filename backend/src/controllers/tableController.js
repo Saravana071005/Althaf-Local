@@ -5,6 +5,9 @@ import { TABLE_OCCUPANCY } from '../constants/tables.js';
 import { Order } from '../models/Order.js';
 import { Table } from '../models/Table.js';
 import { TableQrToken } from '../models/TableQrToken.js';
+import { cacheGetJson, cacheSetJson } from '../config/redis.js';
+import { measureDbCall } from '../middleware/perfMiddleware.js';
+import { invalidateOperationalCaches } from '../services/catalogCacheService.js';
 import { emitRealtimeEvent, emitRoleEvent, emitWaiterEvent } from '../services/socketService.js';
 import {
   adminReassignOrReleaseTable,
@@ -22,14 +25,28 @@ import {
   setTableCustomerQrActivation,
   setTableWaiterQrActivation,
 } from '../services/tableQrService.js';
+import {
+  closeTableSessionNormallyByAdmin,
+  listReleasedPendingPaymentSessions,
+  settleReleasedSessionPayment,
+} from '../services/tableSessionService.js';
+import {
+  createBillGroupForTable,
+  moveSeatBetweenBillGroups,
+  settleBillGroupPayment,
+  updateTableSeatCountConfig,
+} from '../services/billGroupService.js';
+import { emitNotificationRealtime } from '../services/notificationService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
-import { sanitizeOrderForResponse } from './orderController.js';
+import { sanitizeOrderForResponse, syncOrderRealtimeEvents } from './orderController.js';
 
 function formatTableDoc(doc) {
   return {
     _id: String(doc._id),
     tableNumber: Number(doc.tableNumber),
     capacity: Number(doc.capacity || 4),
+    currentStatus: doc.currentStatus || doc.occupancyStatus || TABLE_OCCUPANCY.AVAILABLE,
+    currentSessionId: doc.currentSessionId ? String(doc.currentSessionId) : null,
     occupancyStatus: doc.occupancyStatus || TABLE_OCCUPANCY.AVAILABLE,
     engagementStatus: doc.engagementStatus || doc.occupancyStatus || TABLE_OCCUPANCY.AVAILABLE,
     qrPath:
@@ -104,12 +121,23 @@ async function findTableByParam(param) {
 }
 
 export const listTables = asyncHandler(async (req, res) => {
-  const [tableDocs, orderDocs] = await Promise.all([
-    Table.find().sort({ tableNumber: 1 }).lean(),
-    Order.find({ tableNumber: { $ne: null } })
-      .sort({ createdAt: -1, _id: -1 })
-      .lean(),
-  ]);
+  const cached = await cacheGetJson('tables:admin:list');
+  if (cached) {
+    return sendSuccess(res, cached);
+  }
+
+  const [tableDocs, orderDocs] = await measureDbCall(() =>
+    Promise.all([
+      Table.find().sort({ tableNumber: 1 }).lean(),
+      Order.find({ tableNumber: { $ne: null } })
+        .select(
+          '_id orderCode orderType orderStatus paymentStatus paymentMethod tableNumber tableSessionId items subtotal discountAmount totalAmount assignedWaiter assignedWaiterId assignedWaiterName customer customerName customerMobile submittedByRole submittedAt adminReceivedAt acceptedAt kitchenSentAt chefReceivedAt preparingAt readyAt servedAt sessionClosedAt createdAt updatedAt'
+        )
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(150)
+        .lean(),
+    ])
+  );
 
   const enriched = tableDocs.map((doc) => {
     const tblDto = formatTableDoc(doc);
@@ -117,6 +145,7 @@ export const listTables = asyncHandler(async (req, res) => {
     return enrichTableRecord(tblDto, matching);
   });
 
+  await cacheSetJson('tables:admin:list', enriched, 15);
   return sendSuccess(res, enriched);
 });
 
@@ -147,6 +176,7 @@ export const updateTableOccupancy = asyncHandler(async (req, res) => {
   tableDoc.occupancyStatus = occupancyStatus;
   tableDoc.engagementStatus = occupancyStatus;
   await tableDoc.save();
+  await invalidateOperationalCaches({ includeWaiterAccess: true });
 
   const updatedDto = formatTableDoc(tableDoc);
   emitRealtimeEvent('table:updated', { tableNumber: updatedDto.tableNumber, table: updatedDto });
@@ -162,7 +192,12 @@ export const updateTableOccupancy = asyncHandler(async (req, res) => {
 });
 
 export const getTableMonitoring = asyncHandler(async (req, res) => {
+  const cached = await cacheGetJson('tables:monitoring:admin');
+  if (cached) {
+    return sendSuccess(res, cached);
+  }
   const payload = await buildMonitoringPayload({ includeWaiters: true });
+  await cacheSetJson('tables:monitoring:admin', payload, 15);
   return sendSuccess(res, payload);
 });
 
@@ -409,6 +444,7 @@ export const assignOrReleaseTableWaiter = asyncHandler(async (req, res) => {
     notes,
   });
 
+  await invalidateOperationalCaches({ includeWaiterAccess: true });
   emitRealtimeEvent('table:updated', { tableNumber: tableDoc.tableNumber });
   emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
     tableNumber: tableDoc.tableNumber,
@@ -432,5 +468,249 @@ export const assignOrReleaseTableWaiter = asyncHandler(async (req, res) => {
     result.released
       ? `Table 0${tableDoc.tableNumber} waiter assignment released.`
       : `Table 0${tableDoc.tableNumber} assigned to ${result.table.assignedWaiterName}.`
+  );
+});
+
+export const closeTableSessionByAdmin = asyncHandler(async (req, res) => {
+  const tableDoc = await findTableByParam(req.params.id);
+  if (!tableDoc) {
+    return sendError(res, 'Table not found.', 404);
+  }
+
+  const collectPayment = Boolean(req.body?.collectPayment);
+  const paymentMethod = req.body?.paymentMethod || 'CASH';
+  const previousWaiterId = tableDoc.assignedWaiter ? String(tableDoc.assignedWaiter) : null;
+
+  const result = await closeTableSessionNormallyByAdmin({
+    tableNumber: tableDoc.tableNumber,
+    actorUser: req.user,
+    collectPayment,
+    paymentMethod,
+  });
+
+  await invalidateOperationalCaches({ includeWaiterAccess: true });
+  for (const ord of result.closedOrders || []) {
+    syncOrderRealtimeEvents(ord);
+  }
+  emitRealtimeEvent('table:updated', { tableNumber: tableDoc.tableNumber });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber: tableDoc.tableNumber,
+    sessionClosed: true,
+  });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:session:updated', {
+    tableNumber: tableDoc.tableNumber,
+    session: result.closedSession,
+  });
+  if (previousWaiterId) {
+    emitWaiterEvent(previousWaiterId, 'waiter:table:closed', {
+      tableNumber: tableDoc.tableNumber,
+      sessionCode: result.closedSession?.sessionCode || '',
+    });
+  }
+
+  return sendSuccess(
+    res,
+    result,
+    `Table 0${tableDoc.tableNumber} session closed cleanly and table is now AVAILABLE.`
+  );
+});
+
+export const getReleasedPendingSessions = asyncHandler(async (req, res) => {
+  const sessions = await listReleasedPendingPaymentSessions();
+  const formatted = sessions.map((s) => ({
+    ...s,
+    orders: (s.orders || []).map(sanitizeOrderForResponse),
+  }));
+  return sendSuccess(res, { sessions: formatted });
+});
+
+export const settleReleasedTableSession = asyncHandler(async (req, res) => {
+  const paymentMethod = req.body?.paymentMethod || 'CASH';
+  const result = await settleReleasedSessionPayment({
+    sessionIdParam: req.params.sessionId,
+    actorUser: req.user,
+    paymentMethod,
+  });
+
+  await invalidateOperationalCaches();
+  for (const ord of result.updatedOrders || []) {
+    syncOrderRealtimeEvents(ord);
+  }
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber: result.settledSession?.tableNumber || null,
+    releasedSessionSettled: true,
+  });
+  emitRoleEvent(['ADMIN'], 'table:session:updated', {
+    tableNumber: result.settledSession?.tableNumber || null,
+    session: result.settledSession,
+  });
+
+  return sendSuccess(
+    res,
+    {
+      ...result,
+      settledSession: {
+        ...result.settledSession,
+        orders: (result.settledSession?.orders || []).map(sanitizeOrderForResponse),
+      },
+    },
+    `Collected payment (${paymentMethod}) & settled released session ${result.settledSession?.sessionCode || ''}.`
+  );
+});
+
+export const updateTableSeatCount = asyncHandler(async (req, res) => {
+  const tableDoc = await findTableByParam(req.params.id);
+  if (!tableDoc) {
+    return sendError(res, 'Table not found.', 404);
+  }
+
+  const result = await updateTableSeatCountConfig({
+    tableNumber: tableDoc.tableNumber,
+    seatCount: req.body?.seatCount ?? req.body?.capacity,
+    actorUser: req.user,
+  });
+
+  await invalidateOperationalCaches();
+  emitRealtimeEvent('table:updated', { tableNumber: tableDoc.tableNumber });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber: tableDoc.tableNumber,
+    seatCount: result.seatCount,
+  });
+
+  return sendSuccess(
+    res,
+    result,
+    `Table 0${tableDoc.tableNumber} configured to ${result.seatCount} seats.`
+  );
+});
+
+export const createAdminBillGroup = asyncHandler(async (req, res) => {
+  const tableDoc = await findTableByParam(req.params.id);
+  if (!tableDoc) {
+    return sendError(res, 'Table not found.', 404);
+  }
+
+  const { seatIds, seats, groupName = '' } = req.body || {};
+  const result = await createBillGroupForTable({
+    tableNumber: tableDoc.tableNumber,
+    seatIds: seatIds ?? seats,
+    groupName,
+    actorUser: req.user,
+  });
+
+  await invalidateOperationalCaches({ includeWaiterAccess: true });
+  emitRealtimeEvent('table:updated', { tableNumber: tableDoc.tableNumber });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber: tableDoc.tableNumber,
+  });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:billgroup:updated', {
+    tableNumber: tableDoc.tableNumber,
+    billGroupId: result.billGroup.billGroupId,
+    action: 'created',
+  });
+
+  return sendSuccess(
+    res,
+    result,
+    `Created ${result.billGroup.groupName} on Table 0${tableDoc.tableNumber}.`,
+    201
+  );
+});
+
+export const moveAdminTableSeat = asyncHandler(async (req, res) => {
+  const tableDoc = await findTableByParam(req.params.id);
+  if (!tableDoc) {
+    return sendError(res, 'Table not found.', 404);
+  }
+
+  const { seatId, fromBillGroupId = '', toBillGroupId, confirmed = false } = req.body || {};
+  const result = await moveSeatBetweenBillGroups({
+    tableNumber: tableDoc.tableNumber,
+    seatId,
+    fromBillGroupId,
+    toBillGroupId,
+    confirmed: Boolean(confirmed),
+    actorUser: req.user,
+  });
+
+  await invalidateOperationalCaches();
+  emitRealtimeEvent('table:updated', { tableNumber: tableDoc.tableNumber });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber: tableDoc.tableNumber,
+  });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:billgroup:updated', {
+    tableNumber: tableDoc.tableNumber,
+    seatId: result.seatId,
+    action: 'seat_moved',
+  });
+
+  return sendSuccess(
+    res,
+    result,
+    result.moved
+      ? `Moved Seat ${result.seatId.replace(/^S/, '')} to ${result.toBillGroup?.groupName}.`
+      : `Seat is already in ${result.toBillGroup?.groupName}.`
+  );
+});
+
+export const payTableBillGroup = asyncHandler(async (req, res) => {
+  const tableDoc = await findTableByParam(req.params.id);
+  if (!tableDoc) {
+    return sendError(res, 'Table not found.', 404);
+  }
+
+  const paymentMethod = req.body?.paymentMethod || 'CASH';
+  const result = await settleBillGroupPayment({
+    tableNumber: tableDoc.tableNumber,
+    billGroupIdParam: req.params.billGroupId,
+    actorUser: req.user,
+    paymentMethod,
+  });
+
+  await invalidateOperationalCaches();
+  for (const ord of result.updatedOrders || []) {
+    syncOrderRealtimeEvents(ord);
+  }
+  for (const al of result.resolvedAlerts || []) {
+    emitNotificationRealtime(al, 'notification:updated');
+  }
+  emitRealtimeEvent('table:updated', { tableNumber: tableDoc.tableNumber });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber: tableDoc.tableNumber,
+    billGroupPaid: true,
+    billGroupId: result.settledBillGroup?.billGroupId,
+  });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:billgroup:updated', {
+    tableNumber: tableDoc.tableNumber,
+    billGroupId: result.settledBillGroup?.billGroupId,
+    groupName: result.settledBillGroup?.groupName,
+    paymentStatus: 'PAID',
+    action: 'paid',
+  });
+  if (tableDoc.assignedWaiter) {
+    emitWaiterEvent(tableDoc.assignedWaiter, 'waiter:billgroup:paid', {
+      tableNumber: tableDoc.tableNumber,
+      billGroupId: result.settledBillGroup?.billGroupId,
+      groupName: result.settledBillGroup?.groupName,
+      totalAmount: result.settledBillGroup?.totalAmount || 0,
+      paymentStatus: 'PAID',
+    });
+  }
+
+  return sendSuccess(
+    res,
+    {
+      ...result,
+      updatedOrders: (result.updatedOrders || []).map(sanitizeOrderForResponse),
+      settledBillGroup: {
+        ...result.settledBillGroup,
+        orders: (result.settledBillGroup?.orders || []).map(sanitizeOrderForResponse),
+      },
+    },
+    `${result.settledBillGroup?.groupName || 'Bill group'} marked PAID (${paymentMethod}). ${
+      result.canCloseTableNormally
+        ? 'All bills paid — Table is ready for normal closing.'
+        : `${result.remainingUnpaidBillGroups} bill group(s) still pending payment.`
+    }`
   );
 });

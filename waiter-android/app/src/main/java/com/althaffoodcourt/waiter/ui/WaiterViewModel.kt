@@ -10,13 +10,16 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.althaffoodcourt.waiter.data.BillGroupSummary
 import com.althaffoodcourt.waiter.data.CartEntry
 import com.althaffoodcourt.waiter.data.MenuCategory
 import com.althaffoodcourt.waiter.data.MenuProduct
+import com.althaffoodcourt.waiter.data.SeatInfo
 import com.althaffoodcourt.waiter.data.ServerHealthInfo
 import com.althaffoodcourt.waiter.data.ServerTimeUtils
 import com.althaffoodcourt.waiter.data.SocketConnState
 import com.althaffoodcourt.waiter.data.TableCardInfo
+import com.althaffoodcourt.waiter.data.TableSessionSummary
 import com.althaffoodcourt.waiter.data.WaiterAlertItem
 import com.althaffoodcourt.waiter.data.WaiterOrder
 import com.althaffoodcourt.waiter.data.WaiterPrefs
@@ -59,6 +62,23 @@ data class WaiterUiState(
     val alerts: List<WaiterAlertItem> = emptyList(),
     val localAlerts: List<WaiterAlertItem> = emptyList(),
     val selectedTableNumber: Int? = null,
+    val selectedTableStatus: String = "AVAILABLE",
+    val selectedTableSeatCount: Int = 4,
+    val selectedTableSeats: List<SeatInfo> = emptyList(),
+    val selectedTableBillGroups: List<BillGroupSummary> = emptyList(),
+    val selectedBillGroupId: String? = null,
+    val selectedFirstBillSeatIds: Set<String> = setOf("S1"),
+    val selectedTableSession: TableSessionSummary? = null,
+    val showAddFoodMenu: Boolean = true,
+    val showCreateBillGroupDialog: Boolean = false,
+    val creatingBillGroup: Boolean = false,
+    val billGroupError: String? = null,
+    val moveSeatSource: SeatInfo? = null,
+    val movingSeat: Boolean = false,
+    val showReleaseDialog: Boolean = false,
+    val releasingTable: Boolean = false,
+    val releaseError: String? = null,
+    val cancelTargetOrder: WaiterOrder? = null,
     val categories: List<MenuCategory> = emptyList(),
     val products: List<MenuProduct> = emptyList(),
     val selectedCategoryId: String? = null,
@@ -86,6 +106,7 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     private val prefs = WaiterPrefs(application)
     private val api = WaiterApiClient()
     private var pendingClientRequestId: String = UUID.randomUUID().toString()
+    private var pendingBillGroupRequestId: String = UUID.randomUUID().toString()
     private var refreshJob: Job? = null
     private var debouncedRefreshJob: Job? = null
     private var menuJob: Job? = null
@@ -297,12 +318,23 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(scanningQr = true, qrError = null) }
             try {
                 val tblNum = api.scanQrCode(baseUrl, token, qrValue)
+                val existingTbl = _uiState.value.tables.find { it.tableNumber == tblNum }
+                val hasActive = existingTbl?.activeOrders?.isNotEmpty() == true ||
+                    existingTbl?.currentSession != null ||
+                    existingTbl?.billGroups?.isNotEmpty() == true
                 _uiState.update {
                     it.copy(
                         scanningQr = false,
                         showQrScanner = false,
                         qrError = null,
                         selectedTableNumber = tblNum,
+                        selectedTableStatus = existingTbl?.currentStatus ?: "OCCUPIED",
+                        selectedTableSeatCount = existingTbl?.seatCount ?: 4,
+                        selectedTableSeats = existingTbl?.seats.orEmpty(),
+                        selectedTableBillGroups = existingTbl?.billGroups.orEmpty(),
+                        selectedBillGroupId = existingTbl?.billGroups?.firstOrNull { g -> g.paymentStatus != "PAID" }?.id,
+                        selectedTableSession = existingTbl?.currentSession,
+                        showAddFoodMenu = !hasActive,
                         activeTab = WaiterTab.CREATE_ORDER,
                         successBanner = "Scanned & assigned Table 0$tblNum",
                     )
@@ -326,16 +358,29 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     fun selectAndOpenTable(tableNumber: Int) {
         val token = prefs.getToken() ?: return
         val baseUrl = _uiState.value.serverUrl
+        val existingTbl = _uiState.value.tables.find { it.tableNumber == tableNumber }
+        val hasActive = existingTbl?.activeOrders?.isNotEmpty() == true ||
+            existingTbl?.currentSession != null ||
+            existingTbl?.billGroups?.isNotEmpty() == true
         val hasWarmMenu = _uiState.value.products.isNotEmpty() &&
             (System.currentTimeMillis() - lastMenuFetchMs) < 30_000L
 
         val uiStartNs = System.nanoTime()
         menuJob?.cancel()
+        val firstOpenBgId = existingTbl?.billGroups?.firstOrNull { it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING") }?.id
         if (hasWarmMenu) {
             // Instant UI tab switch (<5ms) while selecting table + refreshing offers in 1 HTTP call
             _uiState.update {
                 it.copy(
                     selectedTableNumber = tableNumber,
+                    selectedTableStatus = existingTbl?.currentStatus ?: if (hasActive) "OCCUPIED" else "AVAILABLE",
+                    selectedTableSeatCount = existingTbl?.seatCount ?: 4,
+                    selectedTableSeats = existingTbl?.seats.orEmpty(),
+                    selectedTableBillGroups = existingTbl?.billGroups.orEmpty(),
+                    selectedBillGroupId = firstOpenBgId,
+                    selectedFirstBillSeatIds = setOf("S1"),
+                    selectedTableSession = existingTbl?.currentSession,
+                    showAddFoodMenu = !hasActive,
                     activeTab = WaiterTab.CREATE_ORDER,
                     loadingMenu = false,
                     errorBanner = null,
@@ -346,6 +391,14 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     selectedTableNumber = tableNumber,
+                    selectedTableStatus = existingTbl?.currentStatus ?: if (hasActive) "OCCUPIED" else "AVAILABLE",
+                    selectedTableSeatCount = existingTbl?.seatCount ?: 4,
+                    selectedTableSeats = existingTbl?.seats.orEmpty(),
+                    selectedTableBillGroups = existingTbl?.billGroups.orEmpty(),
+                    selectedBillGroupId = firstOpenBgId,
+                    selectedFirstBillSeatIds = setOf("S1"),
+                    selectedTableSession = existingTbl?.currentSession,
+                    showAddFoodMenu = !hasActive,
                     activeTab = WaiterTab.CREATE_ORDER,
                     loadingMenu = true,
                     errorBanner = null,
@@ -360,12 +413,36 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { st ->
                     val offset = menu.serverNowMs?.let { it - System.currentTimeMillis() }
                         ?: st.serverClockOffsetMs
+                    val liveActiveFound = menu.activeOrders.isNotEmpty() || menu.currentSession != null || menu.billGroups.isNotEmpty()
+                    val keepAddMenu = st.cart.isNotEmpty() || (st.showAddFoodMenu && !liveActiveFound)
+                    val openBgIds = menu.billGroups.filter { it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING") }.map { it.id }
+                    val resolvedBgId = st.selectedBillGroupId?.takeIf { it in openBgIds } ?: openBgIds.firstOrNull()
                     st.copy(
                         loadingMenu = false,
                         selectedTableNumber = tableNumber,
+                        selectedTableStatus = menu.currentStatus,
+                        selectedTableSeatCount = menu.seatCount,
+                        selectedTableSeats = menu.seats,
+                        selectedTableBillGroups = menu.billGroups,
+                        selectedBillGroupId = resolvedBgId,
+                        selectedTableSession = menu.currentSession,
+                        showAddFoodMenu = keepAddMenu,
                         activeTab = WaiterTab.CREATE_ORDER,
                         categories = menu.categories,
                         products = menu.products,
+                        tables = st.tables.map { tbl ->
+                            if (tbl.tableNumber == tableNumber) {
+                                tbl.copy(
+                                    seatCount = menu.seatCount,
+                                    seats = menu.seats,
+                                    billGroups = menu.billGroups,
+                                    currentStatus = menu.currentStatus,
+                                    currentSession = menu.currentSession ?: tbl.currentSession,
+                                    activeOrders = menu.activeOrders,
+                                    orderCount = menu.activeOrders.size,
+                                )
+                            } else tbl
+                        },
                         serverClockOffsetMs = offset,
                     )
                 }
@@ -388,15 +465,200 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { st ->
                     val offset = menu.serverNowMs?.let { it - System.currentTimeMillis() }
                         ?: st.serverClockOffsetMs
+                    val liveActiveFound = menu.activeOrders.isNotEmpty() || menu.currentSession != null || menu.billGroups.isNotEmpty()
+                    val keepAddMenu = st.cart.isNotEmpty() || (st.showAddFoodMenu && !liveActiveFound)
+                    val openBgIds = menu.billGroups.filter { it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING") }.map { it.id }
+                    val resolvedBgId = st.selectedBillGroupId?.takeIf { it in openBgIds } ?: openBgIds.firstOrNull()
                     st.copy(
                         loadingMenu = false,
+                        selectedTableStatus = menu.currentStatus,
+                        selectedTableSeatCount = menu.seatCount,
+                        selectedTableSeats = menu.seats,
+                        selectedTableBillGroups = menu.billGroups,
+                        selectedBillGroupId = resolvedBgId,
+                        selectedTableSession = menu.currentSession,
+                        showAddFoodMenu = keepAddMenu,
                         categories = menu.categories,
                         products = menu.products,
+                        tables = st.tables.map { tbl ->
+                            if (tbl.tableNumber == tableNumber) {
+                                tbl.copy(
+                                    seatCount = menu.seatCount,
+                                    seats = menu.seats,
+                                    billGroups = menu.billGroups,
+                                    currentStatus = menu.currentStatus,
+                                    currentSession = menu.currentSession ?: tbl.currentSession,
+                                    activeOrders = menu.activeOrders,
+                                    orderCount = menu.activeOrders.size,
+                                )
+                            } else tbl
+                        },
                         serverClockOffsetMs = offset,
                     )
                 }
             } catch (e: ApiException) {
                 _uiState.update { it.copy(loadingMenu = false, errorBanner = e.message) }
+            }
+        }
+    }
+
+    fun openAddFoodMenu(billGroupId: String? = null) {
+        val tbl = _uiState.value.selectedTableNumber
+        _uiState.update {
+            it.copy(
+                selectedBillGroupId = billGroupId ?: it.selectedBillGroupId,
+                showAddFoodMenu = true,
+                errorBanner = null,
+            )
+        }
+        if (tbl != null && _uiState.value.products.isEmpty()) {
+            loadTableMenu(tbl)
+        }
+    }
+
+    fun selectBillGroupForOrder(billGroupId: String?) {
+        _uiState.update { it.copy(selectedBillGroupId = billGroupId, errorBanner = null) }
+    }
+
+    fun toggleFirstBillSeat(seatId: String) {
+        _uiState.update { st ->
+            val cur = st.selectedFirstBillSeatIds
+            val next = if (seatId in cur && cur.size > 1) cur - seatId else cur + seatId
+            st.copy(selectedFirstBillSeatIds = next)
+        }
+    }
+
+    fun openCreateBillGroupDialog(show: Boolean) {
+        if (show) {
+            pendingBillGroupRequestId = UUID.randomUUID().toString()
+        }
+        _uiState.update { it.copy(showCreateBillGroupDialog = show, billGroupError = null) }
+    }
+
+    fun createBillGroup(seatIds: List<String>, groupName: String, openMenuAfter: Boolean = false) {
+        val stNow = _uiState.value
+        val tbl = stNow.selectedTableNumber ?: return
+        if (stNow.creatingBillGroup) return
+        val token = prefs.getToken() ?: return
+        val baseUrl = stNow.serverUrl
+        val activeSessionId = stNow.selectedTableSession?.id
+        val reqId = pendingBillGroupRequestId
+        if (seatIds.isEmpty()) {
+            _uiState.update { it.copy(billGroupError = "Select at least one available seat.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(creatingBillGroup = true, billGroupError = null, errorBanner = null) }
+            try {
+                val created = api.createBillGroup(
+                    baseUrl = baseUrl,
+                    token = token,
+                    tableNumber = tbl,
+                    seatIds = seatIds,
+                    groupName = groupName,
+                    sessionId = activeSessionId,
+                    clientRequestId = reqId,
+                )
+                pendingBillGroupRequestId = UUID.randomUUID().toString()
+                _uiState.update { st ->
+                    val mergedGroups = (st.selectedTableBillGroups.filterNot { it.id == created.id || it.billGroupId == created.billGroupId } + created)
+                    st.copy(
+                        creatingBillGroup = false,
+                        showCreateBillGroupDialog = false,
+                        billGroupError = null,
+                        selectedTableBillGroups = mergedGroups,
+                        selectedBillGroupId = created.id,
+                        showAddFoodMenu = openMenuAfter,
+                        successBanner = "Created ${created.groupName} (${created.seatLabels.joinToString(", ")}) on Table 0$tbl",
+                    )
+                }
+                loadTableMenu(tbl)
+                refreshDashboard(silent = true)
+            } catch (e: ApiException) {
+                _uiState.update { it.copy(creatingBillGroup = false, billGroupError = e.message) }
+            }
+        }
+    }
+
+    fun openMoveSeatDialog(seat: SeatInfo?) {
+        _uiState.update { it.copy(moveSeatSource = seat, billGroupError = null) }
+    }
+
+    fun confirmMoveSeat(toBillGroupId: String) {
+        val st = _uiState.value
+        val tbl = st.selectedTableNumber ?: return
+        val seat = st.moveSeatSource ?: return
+        if (st.movingSeat) return
+        val token = prefs.getToken() ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(movingSeat = true, billGroupError = null) }
+            try {
+                api.moveSeatBetweenBillGroups(
+                    baseUrl = st.serverUrl,
+                    token = token,
+                    tableNumber = tbl,
+                    seatId = seat.seatId,
+                    fromBillGroupId = seat.billGroupId,
+                    toBillGroupId = toBillGroupId,
+                )
+                _uiState.update {
+                    it.copy(
+                        movingSeat = false,
+                        moveSeatSource = null,
+                        successBanner = "Moved ${seat.label} safely.",
+                    )
+                }
+                loadTableMenu(tbl)
+                refreshDashboard(silent = true)
+            } catch (e: ApiException) {
+                _uiState.update { it.copy(movingSeat = false, billGroupError = e.message) }
+            }
+        }
+    }
+
+    fun closeAddFoodMenu() {
+        _uiState.update { it.copy(showAddFoodMenu = false, errorBanner = null) }
+    }
+
+    fun openReleasePendingDialog(show: Boolean) {
+        _uiState.update { it.copy(showReleaseDialog = show, releaseError = null) }
+    }
+
+    fun submitReleaseWithPendingPayment(tableNumber: Int, releasePassword: String, reason: String) {
+        if (_uiState.value.releasingTable) return
+        val token = prefs.getToken() ?: return
+        val baseUrl = _uiState.value.serverUrl
+        if (releasePassword.isBlank()) {
+            _uiState.update { it.copy(releaseError = "Please enter the Admin Table Release Password.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(releasingTable = true, releaseError = null, errorBanner = null) }
+            try {
+                val res = api.releaseTableWithPendingPayment(
+                    baseUrl = baseUrl,
+                    token = token,
+                    tableNumber = tableNumber,
+                    releasePassword = releasePassword,
+                    reason = reason,
+                )
+                val msg = res.optString("message", "Table 0$tableNumber released with pending payment.")
+                _uiState.update { st ->
+                    st.copy(
+                        releasingTable = false,
+                        showReleaseDialog = false,
+                        releaseError = null,
+                        selectedTableNumber = null,
+                        selectedTableSession = null,
+                        selectedTableStatus = "AVAILABLE",
+                        cart = emptyMap(),
+                        activeTab = WaiterTab.TABLES,
+                        successBanner = msg,
+                    )
+                }
+                refreshDashboard(silent = true)
+            } catch (e: ApiException) {
+                _uiState.update { it.copy(releasingTable = false, releaseError = e.message) }
             }
         }
     }
@@ -470,6 +732,16 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         val token = prefs.getToken() ?: return
         val baseUrl = st.serverUrl
         val orderItems = st.cart.values.map { it.product.id to it.quantity }
+        val tblCard = st.tables.find { it.tableNumber == tableNum }
+        val liveGroups = (tblCard?.billGroups?.ifEmpty { null } ?: st.selectedTableBillGroups)
+            .filter { it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING") }
+
+        val targetBgId = st.selectedBillGroupId?.takeIf { id -> liveGroups.any { it.id == id } }
+        if (liveGroups.size > 1 && targetBgId == null) {
+            _uiState.update { it.copy(errorBanner = "Please select which customer Bill Group to order for.") }
+            return
+        }
+        val effectiveSeatIds = if (liveGroups.isEmpty()) st.selectedFirstBillSeatIds.toList() else emptyList()
 
         viewModelScope.launch {
             _uiState.update { it.copy(submittingOrder = true, errorBanner = null) }
@@ -483,10 +755,23 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                     customerMobile = st.customerMobile,
                     customerNote = st.customerNote,
                     clientRequestId = pendingClientRequestId,
+                    billGroupId = targetBgId,
+                    seatIds = effectiveSeatIds,
+                    createBillGroup = liveGroups.isEmpty(),
                 )
                 pendingClientRequestId = UUID.randomUUID().toString()
                 _uiState.update { cur ->
                     val updatedList = listOf(created) + cur.myOrders.filterNot { it.id == created.id }
+                    val updatedTables = cur.tables.map { tbl ->
+                        if (tbl.tableNumber == tableNum) {
+                            val nextOrders = listOf(created) + tbl.activeOrders.filterNot { it.id == created.id }
+                            tbl.copy(
+                                currentStatus = if (tbl.currentStatus == "AVAILABLE") "OCCUPIED" else tbl.currentStatus,
+                                activeOrders = nextOrders,
+                                orderCount = nextOrders.size,
+                            )
+                        } else tbl
+                    }
                     cur.copy(
                         submittingOrder = false,
                         cart = emptyMap(),
@@ -494,11 +779,14 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                         customerMobile = "",
                         customerNote = "",
                         myOrders = updatedList,
-                        activeTab = WaiterTab.MY_ORDERS,
-                        successBanner = "Order ${created.orderCode} sent to Admin for confirmation (Table 0$tableNum).",
+                        tables = updatedTables,
+                        showAddFoodMenu = false,
+                        activeTab = WaiterTab.CREATE_ORDER,
+                        successBanner = "Order ${created.orderCode} added to Table 0$tableNum session • Sent for Admin confirmation.",
                     )
                 }
                 refreshDashboard(silent = true)
+                loadTableMenu(tableNum)
             } catch (e: ApiException) {
                 _uiState.update { it.copy(submittingOrder = false, errorBanner = e.message) }
             }
@@ -529,7 +817,11 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun cancelOrder(orderId: String, orderCode: String) {
+    fun requestCancelOrder(order: WaiterOrder?) {
+        _uiState.update { it.copy(cancelTargetOrder = order) }
+    }
+
+    fun cancelOrder(orderId: String, orderCode: String, reason: String = "Cancelled by waiter") {
         if (orderId in _uiState.value.inFlightCancelIds) return
         val token = prefs.getToken() ?: return
         val baseUrl = _uiState.value.serverUrl
@@ -537,12 +829,13 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _uiState.update { it.copy(inFlightCancelIds = it.inFlightCancelIds + orderId, errorBanner = null) }
             try {
-                val updated = api.cancelOrder(baseUrl, token, orderId, "Cancelled by waiter")
+                val updated = api.cancelOrder(baseUrl, token, orderId, reason)
                 _uiState.update { cur ->
                     cur.copy(
                         inFlightCancelIds = cur.inFlightCancelIds - orderId,
+                        cancelTargetOrder = null,
                         myOrders = cur.myOrders.map { if (it.id == updated.id) updated else it },
-                        successBanner = "Order $orderCode cancelled.",
+                        successBanner = "Order $orderCode cancelled cleanly.",
                     )
                 }
                 refreshDashboard(silent = true)
@@ -673,6 +966,25 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                                 if (ord.id == orderId) ord.copy(orderStatus = nextStatus) else ord
                             }
                         )
+                    }
+                }
+            }
+            "waiter:billgroup:paid" -> {
+                val gName = payload?.optString("groupName", "Bill group") ?: "Bill group"
+                playAlert(urgent = false)
+                val tblPrefix = if (tblNum != null) "Table 0$tblNum • " else ""
+                val msg = "$tblPrefix$gName marked PAID"
+                pushLocalAlert("Bill Settled", msg, "CONFIRMED", tblNum, null)
+                _uiState.value.selectedTableNumber?.let { curTbl ->
+                    if (tblNum == null || curTbl == tblNum) {
+                        loadTableMenu(curTbl)
+                    }
+                }
+            }
+            "table:billgroup:updated", "table:session:updated", "table:monitoring:updated" -> {
+                _uiState.value.selectedTableNumber?.let { curTbl ->
+                    if (tblNum == null || curTbl == tblNum) {
+                        loadTableMenu(curTbl)
                     }
                 }
             }

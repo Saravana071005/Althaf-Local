@@ -56,7 +56,12 @@ class WaiterSocketManager(
                 "waiter:order:served",
                 "waiter:order:cancelled",
                 "table:monitoring:updated",
+                "table:session:updated",
+                "table:billgroup:updated",
+                "table:released_pending_payment",
                 "table:updated",
+                "waiter:table:closed",
+                "waiter:billgroup:paid",
                 "notification:created",
                 "notification:updated",
             )
