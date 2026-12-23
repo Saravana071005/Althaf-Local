@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -106,6 +108,7 @@ import com.althaffoodcourt.waiter.data.SeatInfo
 import com.althaffoodcourt.waiter.data.ServerHealthInfo
 import com.althaffoodcourt.waiter.data.ServerTimeUtils
 import com.althaffoodcourt.waiter.data.SocketConnState
+import com.althaffoodcourt.waiter.data.SplitBillSeatFormatter
 import com.althaffoodcourt.waiter.data.TableCardInfo
 import com.althaffoodcourt.waiter.data.TableSessionSummary
 import com.althaffoodcourt.waiter.data.WaiterOrder
@@ -1399,6 +1402,7 @@ fun WaiterOrdersScreen(
         items(state.myOrders, key = { it.id }) { order ->
             WaiterOrderCard(
                 order = order,
+                tables = state.tables,
                 tickerFlow = vm.tickerFlow,
                 serverClockOffsetMs = state.serverClockOffsetMs,
                 delayThresholdMin = state.servingDelayThresholdMinutes,
@@ -1411,9 +1415,11 @@ fun WaiterOrdersScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WaiterOrderCard(
     order: WaiterOrder,
+    tables: List<TableCardInfo> = emptyList(),
     tickerFlow: StateFlow<Long>,
     serverClockOffsetMs: Long,
     delayThresholdMin: Int,
@@ -1434,6 +1440,10 @@ private fun WaiterOrderCard(
 
     val submittedIso = order.submittedAt ?: order.createdAt
     val totalEndIso = order.servedAt ?: order.rejectedAt
+    val tableCode = SplitBillSeatFormatter.formatTableCode(order.tableNumber)
+    val splitSeatText = remember(order, tables) {
+        SplitBillSeatFormatter.resolveSplitSeatBadge(order, tables)
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1448,31 +1458,68 @@ private fun WaiterOrderCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(order.orderCode, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = AlthafColors.NavyPrimary)
-                    if (order.tableNumber != null) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(color = AlthafColors.NavyPrimary, shape = RoundedCornerShape(6.dp)) {
+                FlowRow(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = order.orderCode,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = AlthafColors.NavyPrimary,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    )
+                    if (tableCode.isNotBlank()) {
+                        Text(
+                            text = "|",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AlthafColors.TextSecondary,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        Surface(
+                            color = AlthafColors.NavyPrimary,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        ) {
                             Text(
-                                text = "T0${order.tableNumber}",
+                                text = tableCode,
                                 color = Color.White,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                             )
                         }
                     }
-                    if (order.billGroupName.isNotBlank()) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Surface(color = AlthafColors.SkyBg, shape = RoundedCornerShape(6.dp)) {
+                    if (!splitSeatText.isNullOrBlank()) {
+                        Text(
+                            text = "|",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AlthafColors.TextSecondary,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        Surface(
+                            color = AlthafColors.SkyBg,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(0.8.dp, AlthafColors.Sky.copy(alpha = 0.35f)),
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        ) {
                             Text(
-                                text = "${order.billGroupName}${if (order.seatIds.isNotEmpty()) " (${order.seatIds.joinToString("+")})" else ""}",
+                                text = splitSeatText,
                                 color = AlthafColors.Sky,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                             )
                         }
                     }
@@ -1483,6 +1530,7 @@ private fun WaiterOrderCard(
                         color = statusMeta.second,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -1991,6 +2039,7 @@ private fun ActiveTableSessionView(
                                     bgOrders.forEach { order ->
                                         WaiterOrderCard(
                                             order = order,
+                                            tables = state.tables,
                                             tickerFlow = vm.tickerFlow,
                                             serverClockOffsetMs = state.serverClockOffsetMs,
                                             delayThresholdMin = state.servingDelayThresholdMinutes,
@@ -2031,6 +2080,7 @@ private fun ActiveTableSessionView(
                 items(activeOrders, key = { it.id }) { order ->
                     WaiterOrderCard(
                         order = order,
+                        tables = state.tables,
                         tickerFlow = vm.tickerFlow,
                         serverClockOffsetMs = state.serverClockOffsetMs,
                         delayThresholdMin = state.servingDelayThresholdMinutes,

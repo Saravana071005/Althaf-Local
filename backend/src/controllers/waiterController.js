@@ -68,9 +68,137 @@ import {
   syncOrderRealtimeEvents,
 } from './orderController.js';
 
-function sanitizeOrderForWaiter(doc) {
+function buildBillGroupMetaFromList(groups = []) {
+  const byObjectId = new Map();
+  const byCodeId = new Map();
+  const countBySessionId = new Map();
+  const sessionGroupSets = new Map();
+
+  for (const bg of groups || []) {
+    if (!bg) continue;
+    const objId = String(bg._id || bg.id || '');
+    const bgId = String(bg.billGroupId || '');
+    const sessId = String(bg.sessionId || '');
+    if (objId) byObjectId.set(objId, bg);
+    if (bgId) byCodeId.set(bgId, bg);
+    if (sessId) {
+      if (!sessionGroupSets.has(sessId)) sessionGroupSets.set(sessId, new Set());
+      sessionGroupSets.get(sessId).add(objId || bgId);
+    }
+  }
+  for (const [sessId, idSet] of sessionGroupSets.entries()) {
+    countBySessionId.set(sessId, idSet.size);
+  }
+
+  return { byObjectId, byCodeId, countBySessionId };
+}
+
+async function resolveBillGroupMetaForOrders(orderDocs = [], preloadedTables = []) {
+  const seedGroups = [];
+  for (const tbl of preloadedTables || []) {
+    for (const bg of tbl.billGroups || []) {
+      seedGroups.push(bg);
+    }
+  }
+
+  const seedMeta = buildBillGroupMetaFromList(seedGroups);
+  const missingSessionIds = new Set();
+  const missingGroupObjIds = new Set();
+  const missingGroupCodeIds = new Set();
+
+  for (const ord of orderDocs || []) {
+    if (!ord) continue;
+    const sessId = ord.tableSession ? String(ord.tableSession._id || ord.tableSession) : '';
+    const bgObjId = ord.billGroup ? String(ord.billGroup._id || ord.billGroup) : '';
+    const bgCodeId = String(ord.billGroupId || '');
+    if (sessId && !seedMeta.countBySessionId.has(sessId) && mongoose.Types.ObjectId.isValid(sessId)) {
+      missingSessionIds.add(sessId);
+    }
+    if (bgObjId && !seedMeta.byObjectId.has(bgObjId) && mongoose.Types.ObjectId.isValid(bgObjId)) {
+      missingGroupObjIds.add(bgObjId);
+    } else if (bgCodeId && !seedMeta.byCodeId.has(bgCodeId)) {
+      missingGroupCodeIds.add(bgCodeId);
+    }
+  }
+
+  if (missingSessionIds.size === 0 && missingGroupObjIds.size === 0 && missingGroupCodeIds.size === 0) {
+    return seedMeta;
+  }
+
+  const orClauses = [];
+  if (missingSessionIds.size > 0) {
+    orClauses.push({
+      sessionId: { $in: Array.from(missingSessionIds).map((id) => new mongoose.Types.ObjectId(id)) },
+    });
+  }
+  if (missingGroupObjIds.size > 0) {
+    orClauses.push({
+      _id: { $in: Array.from(missingGroupObjIds).map((id) => new mongoose.Types.ObjectId(id)) },
+    });
+  }
+  if (missingGroupCodeIds.size > 0) {
+    orClauses.push({
+      billGroupId: { $in: Array.from(missingGroupCodeIds) },
+    });
+  }
+
+  const extraGroups = await BillGroup.find({ $or: orClauses })
+    .select('_id billGroupId groupCode groupName sessionId seatIds status paymentStatus')
+    .lean();
+
+  const extraSessIds = Array.from(
+    new Set(
+      extraGroups
+        .map((g) => (g.sessionId ? String(g.sessionId) : ''))
+        .filter((sid) => sid && !missingSessionIds.has(sid) && !seedMeta.countBySessionId.has(sid) && mongoose.Types.ObjectId.isValid(sid))
+    )
+  );
+  let siblingGroups = [];
+  if (extraSessIds.length > 0) {
+    siblingGroups = await BillGroup.find({
+      sessionId: { $in: extraSessIds.map((id) => new mongoose.Types.ObjectId(id)) },
+    })
+      .select('_id billGroupId groupCode groupName sessionId seatIds status paymentStatus')
+      .lean();
+  }
+
+  return buildBillGroupMetaFromList([...seedGroups, ...extraGroups, ...siblingGroups]);
+}
+
+function sanitizeOrderForWaiter(doc, meta = null) {
   const base = sanitizeOrderForResponse(doc);
   if (!base) return null;
+
+  const bgDoc =
+    meta?.byObjectId?.get(String(base.billGroup || '')) ||
+    meta?.byCodeId?.get(String(base.billGroupId || '')) ||
+    null;
+
+  if (bgDoc) {
+    base.billGroup = String(bgDoc._id || bgDoc.id || base.billGroup || '');
+    base.billGroupId = bgDoc.billGroupId || base.billGroupId || '';
+    base.billGroupName = bgDoc.groupName || base.billGroupName || '';
+    base.billGroupCode = bgDoc.groupCode || '';
+    if (Array.isArray(bgDoc.seatIds) && bgDoc.seatIds.length > 0) {
+      base.seatIds = bgDoc.seatIds;
+    }
+  } else {
+    base.billGroupCode = base.billGroupCode || '';
+  }
+
+  const sessId = String(base.tableSession || bgDoc?.sessionId || '');
+  const countFromMeta = sessId ? Number(meta?.countBySessionId?.get(sessId) || 0) : 0;
+  const fallbackCount = Number(meta?.sessionBillGroupCount || 0);
+  const resolvedGroupCount =
+    countFromMeta || fallbackCount || (bgDoc || base.billGroup || base.billGroupId ? 1 : 0);
+
+  base.sessionBillGroupCount = resolvedGroupCount;
+  base.isSplitBill = Boolean(
+    base.tableNumber &&
+      (resolvedGroupCount > 1 ||
+        (base.billGroupCode && String(base.billGroupCode).toUpperCase() !== 'A'))
+  );
+
   const isUnpaid = doc?.paymentStatus !== PAYMENT_STATUS.PAID;
   const activeItems = (base.items || []).filter((it) => it.itemStatus !== ITEM_STATUS.CANCELLED);
   const allItemsServed =
@@ -174,13 +302,14 @@ export const selectWaiterTable = asyncHandler(async (req, res) => {
     ? await BillGroup.find({ sessionId: openSession._id }).sort({ createdAt: 1, _id: 1 }).lean()
     : [];
 
+  const sessionBillGroupMeta = buildBillGroupMetaFromList(rawBillGroups);
   const activeOrders = activeRawOrders
     .filter((o) => o.orderStatus !== ORDER_STATUS.SERVED || o.paymentStatus === PAYMENT_STATUS.PENDING)
-    .map(sanitizeOrderForWaiter);
+    .map((o) => sanitizeOrderForWaiter(o, sessionBillGroupMeta));
   const allSessionWaiterOrders = openSession
     ? activeRawOrders
         .filter((o) => String(o.tableSession || '') === String(openSession._id))
-        .map(sanitizeOrderForWaiter)
+        .map((o) => sanitizeOrderForWaiter(o, sessionBillGroupMeta))
     : activeOrders;
 
   const billGroups = rawBillGroups.map((bg) => {
@@ -300,13 +429,15 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
     measureDbCall(() =>
       Order.find(myOrderFilter)
         .select(
-          '_id orderCode orderType orderStatus paymentStatus paymentMethod tableNumber tableSessionId items subtotal discountAmount totalAmount assignedWaiter assignedWaiterId assignedWaiterName customerName customerMobile submittedByRole submittedAt adminReceivedAt acceptedAt kitchenSentAt chefReceivedAt preparingAt readyAt servedAt sessionClosedAt createdAt updatedAt'
+          '_id orderCode orderType orderStatus paymentStatus paymentMethod tableNumber tableSessionId tableSession tableSessionCode billGroup billGroupId billGroupName seatIds items subtotal discountAmount totalAmount assignedWaiter assignedWaiterId assignedWaiterName customerName customerMobile submittedByRole submittedAt adminReceivedAt acceptedAt kitchenSentAt chefReceivedAt preparingAt readyAt servedAt rejectedAt rejectedReason cancelledReason cancelledBy sessionClosedAt createdAt updatedAt'
         )
         .sort({ createdAt: -1, _id: -1 })
         .limit(40)
         .lean()
     ),
   ]);
+
+  const myOrdersBillGroupMeta = await resolveBillGroupMetaForOrders(myRecentOrders, payload.tables);
 
   const tables = payload.tables
     .filter((tbl) => tbl.isActive !== false)
@@ -319,13 +450,14 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
     const isAuthorizedToday = Boolean(isAdmin || isDirectlyAssigned || authorizedTodaySet.has(Number(tbl.tableNumber)));
 
     if (isAdmin || isMine) {
-      const waiterOrders = tbl.activeOrders.map(sanitizeOrderForWaiter);
+      const tblGroupMeta = buildBillGroupMetaFromList(tbl.billGroups || []);
+      const waiterOrders = tbl.activeOrders.map((o) => sanitizeOrderForWaiter(o, tblGroupMeta));
       const sanitizedGroups = (tbl.billGroups || []).map((bg) => ({
         ...bg,
         paymentMethod: undefined,
         settledById: undefined,
         settledByName: undefined,
-        orders: (bg.orders || []).map(sanitizeOrderForWaiter),
+        orders: (bg.orders || []).map((o) => sanitizeOrderForWaiter(o, tblGroupMeta)),
       }));
       return {
         ...tbl,
@@ -382,7 +514,7 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
 
   const dashPayload = {
     tables,
-    myOrders: (myRecentOrders || []).map(sanitizeOrderForWaiter),
+    myOrders: (myRecentOrders || []).map((o) => sanitizeOrderForWaiter(o, myOrdersBillGroupMeta)),
     businessDate,
     timezone,
     servingDelayThresholdMinutes,
@@ -433,13 +565,14 @@ export const getWaiterTableDetails = asyncHandler(async (req, res) => {
     ? await BillGroup.find({ sessionId: openSession._id }).sort({ createdAt: 1, _id: 1 }).lean()
     : [];
 
+  const sessionBillGroupMeta = buildBillGroupMetaFromList(rawBillGroups);
   const activeOrders = activeRawOrders
     .filter((o) => o.orderStatus !== ORDER_STATUS.SERVED || o.paymentStatus === PAYMENT_STATUS.PENDING)
-    .map(sanitizeOrderForWaiter);
+    .map((o) => sanitizeOrderForWaiter(o, sessionBillGroupMeta));
   const allSessionWaiterOrders = openSession
     ? activeRawOrders
         .filter((o) => String(o.tableSession || '') === String(openSession._id))
-        .map(sanitizeOrderForWaiter)
+        .map((o) => sanitizeOrderForWaiter(o, sessionBillGroupMeta))
     : activeOrders;
 
   const billGroups = rawBillGroups.map((bg) => {
@@ -523,7 +656,8 @@ export const createWaiterTableOrder = asyncHandler(async (req, res) => {
     isWaiterOrder: true,
   });
 
-  const waiterOrder = sanitizeOrderForWaiter(result.createdOrder);
+  const waiterOrderMeta = await resolveBillGroupMetaForOrders([result.createdOrder]);
+  const waiterOrder = sanitizeOrderForWaiter(result.createdOrder, waiterOrderMeta);
 
   return sendSuccess(
     res,
@@ -547,9 +681,11 @@ export const markWaiterOrderItemServed = asyncHandler(async (req, res) => {
     enforceWaiterOwnership: true,
   });
 
+  const itemServedMeta = await resolveBillGroupMetaForOrders([updatedDoc]);
+  const waiterOrderPayload = sanitizeOrderForWaiter(updatedDoc, itemServedMeta);
   if (updatedDoc.assignedWaiter) {
     emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:order:served', {
-      order: sanitizeOrderForWaiter(updatedDoc),
+      order: waiterOrderPayload,
       item: itemServed,
     });
   }
@@ -557,7 +693,7 @@ export const markWaiterOrderItemServed = asyncHandler(async (req, res) => {
   return sendSuccess(
     res,
     {
-      order: sanitizeOrderForWaiter(updatedDoc),
+      order: waiterOrderPayload,
       item: itemServed,
     },
     `${itemServed.productName} marked Served (${itemServed.servedQuantity}/${itemServed.quantity}).`
@@ -699,9 +835,11 @@ export const markWaiterOrderServed = asyncHandler(async (req, res) => {
     emitNotificationRealtime(al, 'notification:created');
   }
   emitRealtimeEvent('table:updated', { tableNumber: rawTable });
+  const servedOrderMeta = await resolveBillGroupMetaForOrders([updatedDoc]);
+  const waiterServedOrder = sanitizeOrderForWaiter(updatedDoc, servedOrderMeta);
   if (updatedDoc.assignedWaiter) {
     emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:order:served', {
-      order: sanitizeOrderForWaiter(updatedDoc),
+      order: waiterServedOrder,
     });
     if (releasedTable) {
       emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:table:closed', {
@@ -712,7 +850,7 @@ export const markWaiterOrderServed = asyncHandler(async (req, res) => {
 
   const sanitized = isAdmin
     ? sanitizeOrderForResponse(updatedDoc)
-    : sanitizeOrderForWaiter(updatedDoc);
+    : waiterServedOrder;
 
   return sendSuccess(
     res,
@@ -875,9 +1013,11 @@ export const cancelWaiterOrder = asyncHandler(async (req, res) => {
     tableNumber: rawTable,
     sessionClosed: Boolean(releasedTable),
   });
+  const cancelOrderMeta = await resolveBillGroupMetaForOrders([updatedDoc]);
+  const waiterCancelledOrder = sanitizeOrderForWaiter(updatedDoc, cancelOrderMeta);
   if (updatedDoc.assignedWaiter) {
     emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:order:cancelled', {
-      order: sanitizeOrderForWaiter(updatedDoc),
+      order: waiterCancelledOrder,
     });
     if (releasedTable) {
       emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:table:closed', {
@@ -889,7 +1029,7 @@ export const cancelWaiterOrder = asyncHandler(async (req, res) => {
 
   return sendSuccess(
     res,
-    sanitizeOrderForWaiter(updatedDoc),
+    waiterCancelledOrder,
     `Order ${updatedDoc.orderCode} cancelled cleanly.`
   );
 });
@@ -911,6 +1051,7 @@ export const closeWaiterTable = asyncHandler(async (req, res) => {
     sessionClosed: true,
   });
 
+  const closeMeta = await resolveBillGroupMetaForOrders(closeResult.closedOrders);
   return sendSuccess(
     res,
     {
@@ -919,7 +1060,7 @@ export const closeWaiterTable = asyncHandler(async (req, res) => {
       closedCount: closeResult.closedOrders.length,
       paidCount: closeResult.paidCount,
       unpaidCount: closeResult.unpaidCount,
-      closedOrders: closeResult.closedOrders.map(sanitizeOrderForWaiter),
+      closedOrders: closeResult.closedOrders.map((o) => sanitizeOrderForWaiter(o, closeMeta)),
     },
     closeResult.closedOrders.length > 0
       ? `Closed Table 0${closeResult.tableNumber} (${closeResult.closedOrders.length} order(s) finalized; payment status preserved).`

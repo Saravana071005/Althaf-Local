@@ -145,6 +145,9 @@ data class WaiterOrder(
     val billGroup: String? = null,
     val billGroupId: String = "",
     val billGroupName: String = "",
+    val billGroupCode: String = "",
+    val sessionBillGroupCount: Int = 0,
+    val isSplitBill: Boolean = false,
     val seatIds: List<String> = emptyList(),
     val orderStatus: String,
     val totalAmount: Double = 0.0,
@@ -318,5 +321,89 @@ object ServerTimeUtils {
         val startMs = parseIsoMs(startIso) ?: return null
         val endMs = parseIsoMs(endIso) ?: effectiveServerNowMs
         return (endMs - startMs).coerceAtLeast(0L)
+    }
+}
+
+object SplitBillSeatFormatter {
+    private val seatNumRegex = Regex("^(?:T\\d+[-_\\s]*)?(?:SEAT\\s*#?-?\\s*|S)?(\\d{1,2})$", RegexOption.IGNORE_CASE)
+
+    fun formatTableCode(tableNumber: Int?): String {
+        if (tableNumber == null || tableNumber < 1) return ""
+        return if (tableNumber < 10) "T0$tableNumber" else "T$tableNumber"
+    }
+
+    fun parseSeatNumber(raw: String): Int? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val m = seatNumRegex.find(trimmed) ?: return null
+        return m.groupValues[1].toIntOrNull()?.takeIf { it >= 1 }
+    }
+
+    fun formatSeatLabel(seatIds: List<String>): String? {
+        if (seatIds.isEmpty()) return null
+        val numeric = seatIds.mapNotNull { parseSeatNumber(it) }.distinct().sorted()
+        if (numeric.isNotEmpty()) {
+            return if (numeric.size == 1) {
+                "Seat ${numeric[0]}"
+            } else {
+                "Seats ${numeric.joinToString(", ")}"
+            }
+        }
+        val cleanFallback = seatIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanFallback.isEmpty()) return null
+        return if (cleanFallback.size == 1) {
+            "Seat ${cleanFallback[0]}"
+        } else {
+            "Seats ${cleanFallback.joinToString(", ")}"
+        }
+    }
+
+    fun resolveSplitSeatBadge(
+        order: WaiterOrder,
+        tables: List<TableCardInfo> = emptyList(),
+    ): String? {
+        val tblNum = order.tableNumber ?: return null
+        val matchingTable = tables.find { it.tableNumber == tblNum }
+
+        // Match strictly against this order's own session & bill group; never read table-wide occupied seats
+        val tableSessionMatches = matchingTable != null &&
+            (order.tableSession == null ||
+                matchingTable.currentSession == null ||
+                order.tableSession == matchingTable.currentSession.id)
+
+        val sessionGroups = if (tableSessionMatches) {
+            matchingTable?.billGroups.orEmpty()
+        } else {
+            emptyList()
+        }
+
+        val matchedBg = sessionGroups.find { bg ->
+            (!order.billGroup.isNullOrBlank() && bg.id == order.billGroup) ||
+                (order.billGroupId.isNotBlank() && bg.billGroupId == order.billGroupId) ||
+                bg.orders.any { it.id == order.id }
+        }
+
+        val groupCountFromTable = if (
+            matchedBg != null ||
+            (order.tableSession != null && order.tableSession == matchingTable?.currentSession?.id)
+        ) {
+            sessionGroups.size
+        } else {
+            0
+        }
+        val effectiveGroupCount = maxOf(order.sessionBillGroupCount, groupCountFromTable)
+        val effectiveCode = order.billGroupCode.ifBlank { matchedBg?.groupCode.orEmpty() }
+        val isSplit = order.isSplitBill ||
+            effectiveGroupCount > 1 ||
+            (effectiveCode.isNotBlank() && !effectiveCode.equals("A", ignoreCase = true))
+
+        if (!isSplit) return null
+
+        val resolvedSeats = when {
+            matchedBg != null && matchedBg.seatIds.isNotEmpty() -> matchedBg.seatIds
+            order.seatIds.isNotEmpty() -> order.seatIds
+            else -> emptyList()
+        }
+        return formatSeatLabel(resolvedSeats)
     }
 }

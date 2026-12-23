@@ -602,6 +602,9 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                         selectedTableBillGroups = mergedGroups,
                         selectedBillGroupId = created.id,
                         showAddFoodMenu = openMenuAfter,
+                        tables = st.tables.map { tblItem ->
+                            if (tblItem.tableNumber == tbl) tblItem.copy(billGroups = mergedGroups) else tblItem
+                        },
                         successBanner = "Created ${created.groupName} (${created.seatLabels.joinToString(", ")}) on Table 0$tbl",
                     )
                 }
@@ -831,15 +834,27 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         orderId: String,
         transform: (WaiterOrder) -> WaiterOrder,
     ): WaiterUiState {
+        fun mergeSplitMeta(existing: WaiterOrder, next: WaiterOrder): WaiterOrder {
+            if (next.sessionBillGroupCount > 0 || existing.sessionBillGroupCount == 0) return next
+            return next.copy(
+                billGroup = next.billGroup ?: existing.billGroup,
+                billGroupId = next.billGroupId.ifBlank { existing.billGroupId },
+                billGroupName = next.billGroupName.ifBlank { existing.billGroupName },
+                billGroupCode = next.billGroupCode.ifBlank { existing.billGroupCode },
+                sessionBillGroupCount = existing.sessionBillGroupCount,
+                isSplitBill = existing.isSplitBill,
+                seatIds = next.seatIds.ifEmpty { existing.seatIds },
+            )
+        }
         return st.copy(
-            myOrders = st.myOrders.map { if (it.id == orderId) transform(it) else it },
+            myOrders = st.myOrders.map { if (it.id == orderId) mergeSplitMeta(it, transform(it)) else it },
             tables = st.tables.map { tbl ->
                 if (tbl.activeOrders.any { it.id == orderId }) {
                     tbl.copy(
-                        activeOrders = tbl.activeOrders.map { if (it.id == orderId) transform(it) else it },
+                        activeOrders = tbl.activeOrders.map { if (it.id == orderId) mergeSplitMeta(it, transform(it)) else it },
                         billGroups = tbl.billGroups.map { bg ->
                             if (bg.orders.any { it.id == orderId }) {
-                                bg.copy(orders = bg.orders.map { if (it.id == orderId) transform(it) else it })
+                                bg.copy(orders = bg.orders.map { if (it.id == orderId) mergeSplitMeta(it, transform(it)) else it })
                             } else bg
                         },
                     )
@@ -847,7 +862,7 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
             },
             selectedTableBillGroups = st.selectedTableBillGroups.map { bg ->
                 if (bg.orders.any { it.id == orderId }) {
-                    bg.copy(orders = bg.orders.map { if (it.id == orderId) transform(it) else it })
+                    bg.copy(orders = bg.orders.map { if (it.id == orderId) mergeSplitMeta(it, transform(it)) else it })
                 } else bg
             },
         )
