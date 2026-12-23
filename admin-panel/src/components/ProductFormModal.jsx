@@ -60,7 +60,15 @@ export default function ProductFormModal({
     }
     setErrorMsg('');
     setSubmitting(false);
-  }, [open, initialProduct, categories]);
+  }, [open, initialProduct]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl && previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
 
   if (!open) return null;
 
@@ -92,28 +100,42 @@ export default function ProductFormModal({
 
     const parsedOrder = Number.isFinite(Number(displayOrder)) ? Math.floor(Number(displayOrder)) : 0;
 
-    const formData = new FormData();
-    formData.append('productName', productName.trim());
-    formData.append('description', description.trim());
-    formData.append('categoryId', categoryId);
-    formData.append('price', String(parsedPrice));
-    formData.append('displayOrder', String(parsedOrder));
-    formData.append('availability', availability);
-    formData.append('waiterVisible', String(waiterVisible));
-    formData.append('isVisible', String(isVisible));
-    formData.append('isVeg', String(isVeg));
-
+    let bodyToSend;
     if (selectedFile) {
+      const formData = new FormData();
+      formData.append('productName', productName.trim());
+      formData.append('description', description.trim());
+      formData.append('categoryId', categoryId);
+      formData.append('price', String(parsedPrice));
+      formData.append('displayOrder', String(parsedOrder));
+      formData.append('availability', availability);
+      formData.append('waiterVisible', String(waiterVisible));
+      formData.append('isVisible', String(isVisible));
+      formData.append('isVeg', String(isVeg));
       formData.append('image', selectedFile);
-    } else if (removeImage) {
-      formData.append('removeImage', 'true');
-    } else if (imageUrlInput.trim()) {
-      formData.append('imageUrl', imageUrlInput.trim());
+      bodyToSend = formData;
+    } else {
+      bodyToSend = {
+        productName: productName.trim(),
+        description: description.trim(),
+        categoryId,
+        price: parsedPrice,
+        displayOrder: parsedOrder,
+        availability,
+        waiterVisible,
+        isVisible,
+        isVeg,
+        ...(removeImage
+          ? { removeImage: true }
+          : imageUrlInput.trim()
+            ? { imageUrl: imageUrlInput.trim() }
+            : {}),
+      };
     }
 
     setSubmitting(true);
     try {
-      await onSave(formData);
+      await onSave(bodyToSend);
     } catch (err) {
       setErrorMsg(err.message || 'Failed to save product.');
     } finally {

@@ -5,7 +5,7 @@ import { Category } from '../models/Category.js';
 import { Product } from '../models/Product.js';
 import { cacheGetJson, cacheSetJson } from '../config/redis.js';
 import { invalidateCatalogCaches } from '../services/catalogCacheService.js';
-import { recordAuditLog } from '../services/auditService.js';
+import { recordAuditLog, recordAuditLogAsync } from '../services/auditService.js';
 import { emitRealtimeEvent } from '../services/socketService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
 import { slugify } from '../utils/orderCode.js';
@@ -72,50 +72,36 @@ export const createCategory = asyncHandler(async (req, res) => {
   }
 
   const slug = slugify(cleaned);
-  const category = await withMongoTransaction(async (session) => {
-    const opts = session ? { session } : {};
-    const existing = await Category.findOne({ $or: [{ name: cleaned }, { slug }] })
+  const [existing, totalCats] = await Promise.all([
+    Category.findOne({ $or: [{ name: cleaned }, { slug }] })
       .select('_id')
-      .session(session)
-      .lean();
-    if (existing) {
-      throw Object.assign(new Error('A category with this name already exists.'), {
-        statusCode: 409,
-      });
-    }
+      .lean(),
+    Category.countDocuments(),
+  ]);
+  if (existing) {
+    return sendError(res, 'A category with this name already exists.', 409);
+  }
 
-    const totalCats = await Category.countDocuments().session(session);
-    const order = Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : totalCats + 1;
-
-    const [created] = await Category.create(
-      [
-        {
-          name: cleaned,
-          slug,
-          sortOrder: order,
-          isActive: true,
-        },
-      ],
-      opts
-    );
-
-    await recordAuditLog(
-      {
-        actor: req.user,
-        action: 'CATEGORY_CREATED',
-        entityType: 'CATEGORY',
-        entityId: String(created._id),
-        summary: `Created category "${cleaned}"`,
-      },
-      session
-    );
-
-    return formatCategory(created, { total: 0, available: 0 });
+  const order = Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : totalCats + 1;
+  const created = await Category.create({
+    name: cleaned,
+    slug,
+    sortOrder: order,
+    isActive: true,
   });
 
+  const category = formatCategory(created, { total: 0, available: 0 });
+  recordAuditLogAsync({
+    actor: req.user,
+    action: 'CATEGORY_CREATED',
+    entityType: 'CATEGORY',
+    entityId: String(created._id),
+    summary: `Created category "${cleaned}"`,
+  });
+
+  await invalidateCatalogCaches();
   emitRealtimeEvent('categories:updated', { action: 'created', category });
   emitRealtimeEvent('menu:updated', { reason: 'category_created' });
-  await invalidateCatalogCaches();
 
   return sendSuccess(res, category, 'Category created.', 201);
 });
@@ -127,60 +113,51 @@ export const updateCategory = asyncHandler(async (req, res) => {
   }
 
   const { name, sortOrder, isActive } = req.body || {};
-  const category = await withMongoTransaction(async (session) => {
-    const existing = await Category.findById(catId).session(session);
-    if (!existing) {
-      throw Object.assign(new Error('Category not found.'), { statusCode: 404 });
+  const existing = await Category.findById(catId);
+  if (!existing) {
+    return sendError(res, 'Category not found.', 404);
+  }
+
+  if (name !== undefined) {
+    const cleaned = String(name).trim();
+    if (!cleaned) {
+      return sendError(res, 'Category name cannot be empty.', 400);
     }
-
-    if (name !== undefined) {
-      const cleaned = String(name).trim();
-      if (!cleaned) {
-        throw Object.assign(new Error('Category name cannot be empty.'), { statusCode: 400 });
-      }
-      const slug = slugify(cleaned);
-      const dup = await Category.findOne({
-        _id: { $ne: existing._id },
-        $or: [{ name: cleaned }, { slug }],
-      })
-        .select('_id')
-        .session(session)
-        .lean();
-      if (dup) {
-        throw Object.assign(new Error('Another category already uses this name.'), {
-          statusCode: 409,
-        });
-      }
-      existing.name = cleaned;
-      existing.slug = slug;
+    const slug = slugify(cleaned);
+    const dup = await Category.findOne({
+      _id: { $ne: existing._id },
+      $or: [{ name: cleaned }, { slug }],
+    })
+      .select('_id')
+      .lean();
+    if (dup) {
+      return sendError(res, 'Another category already uses this name.', 409);
     }
+    existing.name = cleaned;
+    existing.slug = slug;
+  }
 
-    if (sortOrder !== undefined && Number.isFinite(Number(sortOrder))) {
-      existing.sortOrder = Number(sortOrder);
-    }
-    if (isActive !== undefined) {
-      existing.isActive = Boolean(isActive);
-    }
+  if (sortOrder !== undefined && Number.isFinite(Number(sortOrder))) {
+    existing.sortOrder = Number(sortOrder);
+  }
+  if (isActive !== undefined) {
+    existing.isActive = Boolean(isActive);
+  }
 
-    await existing.save(session ? { session } : {});
+  await existing.save();
+  const category = formatCategory(existing);
 
-    await recordAuditLog(
-      {
-        actor: req.user,
-        action: 'CATEGORY_UPDATED',
-        entityType: 'CATEGORY',
-        entityId: String(existing._id),
-        summary: `Updated category "${existing.name}"`,
-      },
-      session
-    );
-
-    return formatCategory(existing);
+  recordAuditLogAsync({
+    actor: req.user,
+    action: 'CATEGORY_UPDATED',
+    entityType: 'CATEGORY',
+    entityId: String(existing._id),
+    summary: `Updated category "${existing.name}"`,
   });
 
+  await invalidateCatalogCaches();
   emitRealtimeEvent('categories:updated', { action: 'updated', category });
   emitRealtimeEvent('menu:updated', { reason: 'category_updated' });
-  await invalidateCatalogCaches();
 
   return sendSuccess(res, category, 'Category updated.');
 });

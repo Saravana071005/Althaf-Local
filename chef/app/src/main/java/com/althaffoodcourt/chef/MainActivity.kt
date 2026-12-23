@@ -27,4 +27,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         chefViewModel.onAppResumed()
     }
+
+    override fun onPause() {
+        chefViewModel.onAppPaused()
+        super.onPause()
+    }
 }

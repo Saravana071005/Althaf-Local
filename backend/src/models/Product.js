@@ -123,6 +123,8 @@ const productSchema = new mongoose.Schema(
 productSchema.index({ isDeleted: 1, isVisible: 1, availability: 1, categoryId: 1 });
 productSchema.index({ isDeleted: 1, waiterVisible: 1, availability: 1, categoryId: 1 });
 productSchema.index({ isDeleted: 1, displayOrder: 1, updatedAt: -1 });
+productSchema.index({ isDeleted: 1, isVisible: 1, displayOrder: 1, createdAt: -1, _id: -1 });
+productSchema.index({ isDeleted: 1, waiterVisible: 1, displayOrder: 1, productName: 1 });
 productSchema.index({ createdAt: -1 });
 productSchema.index({ productName: 'text', description: 'text' });
 

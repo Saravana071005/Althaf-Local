@@ -104,10 +104,11 @@ function clearLegacyCustomApiUrl() {
   }
 }
 
+if (typeof window !== 'undefined') {
+  clearLegacyCustomApiUrl();
+}
+
 export function getApiBaseUrl() {
-  if (typeof window !== 'undefined') {
-    clearLegacyCustomApiUrl();
-  }
   const desktopApi =
     typeof window !== 'undefined' &&
     window.__ALTAF_DESKTOP__?.mode === 'remote' &&

@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class KitchenFilterTab(val label: String) {
     ALL("All Active"),
@@ -58,10 +60,18 @@ data class ChefUiState(
 class ChefViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = ChefPrefs(application)
     private val api = ChefApiClient()
-    private val knownOrderIds = HashSet<String>()
+    private val knownOrderIds = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightAckIds = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
     private var initialFetchDone = false
     private var refreshJob: Job? = null
+    @Volatile
     private var lastFetchCompletedAtMs = 0L
+    @Volatile
+    private var isAppForeground = true
+    @Volatile
+    private var hadSocketDisconnect = false
+    private val alertInFlight = AtomicBoolean(false)
 
     private val _tickerFlow = MutableStateFlow(System.currentTimeMillis())
     val tickerFlow: StateFlow<Long> = _tickerFlow.asStateFlow()
@@ -76,18 +86,26 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<ChefUiState> = _uiState.asStateFlow()
 
     private val socketManager = ChefSocketManager(
+        okHttpClient = api.socketOkHttpClient,
         onStateChanged = { state, err ->
             _uiState.update { it.copy(socketState = state, socketError = err) }
-            if (state == SocketConnState.CONNECTED && (System.currentTimeMillis() - lastFetchCompletedAtMs) > 2500L) {
-                refreshKitchenOrders(silent = true)
+            if (state == SocketConnState.DISCONNECTED || state == SocketConnState.ERROR) {
+                hadSocketDisconnect = true
+            } else if (state == SocketConnState.CONNECTED) {
+                val shouldSync = hadSocketDisconnect ||
+                    (System.currentTimeMillis() - lastFetchCompletedAtMs) > 2500L
+                hadSocketDisconnect = false
+                if (shouldSync) {
+                    refreshKitchenOrders(silent = true)
+                }
             }
         },
         onOrderUpdated = { bundle, serverNowMs ->
             handleRealtimeOrderUpdated(bundle, serverNowMs)
         },
         onOrderRemoved = { orderId ->
+            knownOrderIds.remove(orderId)
             _uiState.update { st ->
-                knownOrderIds.remove(orderId)
                 st.copy(orders = st.orders.filterNot { it.order.id == orderId })
             }
         },
@@ -99,18 +117,21 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startTimersAndPolling() {
-        // Dedicated 1s ticker flow so timer leaves update without recomposing the entire dashboard
+        // Dedicated 1s ticker flow updates only timer leaves while app is foregrounded
         viewModelScope.launch {
             while (true) {
                 delay(1000L)
-                _tickerFlow.value = System.currentTimeMillis()
+                if (isAppForeground && _uiState.value.user != null) {
+                    _tickerFlow.value = System.currentTimeMillis()
+                }
             }
         }
-        // Fallback polling: 4s when Socket.IO disconnected, 15s drift safety reconcile when connected
+        // Fallback polling: 4s when Socket.IO disconnected, 16s drift safety reconcile when connected
         viewModelScope.launch {
             var counter = 0
             while (true) {
                 delay(4000L)
+                if (!isAppForeground) continue
                 counter += 1
                 val st = _uiState.value
                 if (st.user != null && prefs.getToken() != null) {
@@ -133,40 +154,44 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        // Unblock kitchen board & start Socket.IO immediately from cached session while verifying token in parallel
+        _uiState.update { it.copy(restoringSession = false, user = cachedUser, loginError = null) }
+        connectAndLoad(baseUrl, token)
+
         viewModelScope.launch {
             try {
                 val liveUser = api.fetchMe(baseUrl, token)
                 prefs.saveSession(token, liveUser)
-                _uiState.update { it.copy(restoringSession = false, user = liveUser, loginError = null) }
-                connectAndLoad(baseUrl, token)
+                _uiState.update { it.copy(user = liveUser) }
             } catch (e: ApiException) {
                 if (e.code == 401 || e.code == 403) {
-                    prefs.clearSession()
-                    _uiState.update { it.copy(restoringSession = false, user = null) }
+                    logout()
+                    _uiState.update { it.copy(loginError = "Session expired. Please sign in again.") }
                 } else {
                     // Offline/LAN temporary glitch: preserve session so closing & reopening still recovers cleanly
-                    _uiState.update {
-                        it.copy(
-                            restoringSession = false,
-                            user = cachedUser,
-                            queueError = e.message,
-                        )
-                    }
-                    connectAndLoad(baseUrl, token)
+                    _uiState.update { it.copy(queueError = e.message) }
                 }
             }
         }
     }
 
     fun onAppResumed() {
+        isAppForeground = true
+        _tickerFlow.value = System.currentTimeMillis()
         val token = prefs.getToken() ?: return
         val st = _uiState.value
-        if (st.user != null) {
+        if (!st.restoringSession && st.user != null) {
             if (st.socketState != SocketConnState.CONNECTED) {
                 socketManager.connect(st.serverUrl, token)
             }
-            refreshKitchenOrders(silent = true)
+            if ((System.currentTimeMillis() - lastFetchCompletedAtMs) > 2000L || st.socketState != SocketConnState.CONNECTED) {
+                refreshKitchenOrders(silent = true)
+            }
         }
+    }
+
+    fun onAppPaused() {
+        isAppForeground = false
     }
 
     fun testServerHealth(rawUrl: String = _uiState.value.serverUrl) {
@@ -214,9 +239,13 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout() {
+        refreshJob?.cancel()
+        lastFetchCompletedAtMs = 0L
+        hadSocketDisconnect = false
         socketManager.disconnect()
         prefs.clearSession()
         knownOrderIds.clear()
+        inFlightAckIds.clear()
         initialFetchDone = false
         _uiState.update {
             it.copy(
@@ -255,17 +284,19 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
                     emptyList()
                 }
                 val unackedIds = result.orders
-                    .filter { it.order.chefReceivedAt == null }
+                    .filter { it.order.chefReceivedAt == null && inFlightAckIds.add(it.order.id) }
                     .map { it.order.id }
                 if (unackedIds.isNotEmpty()) {
                     launch {
                         try {
                             api.ackKitchenReceived(baseUrl, token, unackedIds)
                         } catch (_: Exception) {
+                        } finally {
+                            inFlightAckIds.removeAll(unackedIds)
                         }
                     }
                 }
-                knownOrderIds.clear()
+                knownOrderIds.retainAll(incomingIds)
                 knownOrderIds.addAll(incomingIds)
                 initialFetchDone = true
 
@@ -302,21 +333,24 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleRealtimeOrderUpdated(bundle: KitchenOrderUiBundle, serverNowMs: Long?) {
-        val isNewOrder = bundle.order.id !in knownOrderIds
-        knownOrderIds.add(bundle.order.id)
+        val isNewOrder = knownOrderIds.add(bundle.order.id)
         if (isNewOrder && initialFetchDone) {
             playNewOrderAlert()
         }
 
-        if (bundle.order.chefReceivedAt == null) {
+        if (bundle.order.chefReceivedAt == null && inFlightAckIds.add(bundle.order.id)) {
             val token = prefs.getToken()
             if (token != null) {
                 viewModelScope.launch {
                     try {
                         api.ackKitchenReceived(_uiState.value.serverUrl, token, listOf(bundle.order.id))
                     } catch (_: Exception) {
+                    } finally {
+                        inFlightAckIds.remove(bundle.order.id)
                     }
                 }
+            } else {
+                inFlightAckIds.remove(bundle.order.id)
             }
         }
 
@@ -439,12 +473,16 @@ class ChefViewModel(application: Application) : AndroidViewModel(application) {
     private fun playNewOrderAlert() {
         if (!_uiState.value.soundEnabled) return
         viewModelScope.launch(Dispatchers.Default) {
-            try {
-                val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-                tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 280)
-                delay(320L)
-                tg.release()
-            } catch (_: Exception) {
+            if (alertInFlight.compareAndSet(false, true)) {
+                try {
+                    val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+                    tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 280)
+                    delay(320L)
+                    tg.release()
+                } catch (_: Exception) {
+                } finally {
+                    alertInFlight.set(false)
+                }
             }
             try {
                 val ctx = getApplication<Application>()

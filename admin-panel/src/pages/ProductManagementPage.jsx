@@ -40,6 +40,23 @@ const AVAILABILITY_OPTIONS = [
   { value: AVAILABILITY.LIMITED, label: 'Limited Stock' },
 ];
 
+function useIsDesktopViewport() {
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 920px)').matches
+      : true
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mql = window.matchMedia('(min-width: 920px)');
+    const onChange = (e) => setIsDesktop(e.matches);
+    setIsDesktop(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+  return isDesktop;
+}
+
 function ProductImageQuickModal({ product, onSave, onClose }) {
   const [selectedFile, setSelectedFile] = useState(null);
   const [imageUrlInput, setImageUrlInput] = useState('');
@@ -57,6 +74,14 @@ function ProductImageQuickModal({ product, onSave, onClose }) {
     setErrorMsg('');
     setSaving(false);
   }, [product]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl && previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
 
   if (!product) return null;
 
@@ -252,6 +277,7 @@ export default function ProductManagementPage() {
   const [bulkPriceMode, setBulkPriceMode] = useState('set');
   const [bulkPriceValue, setBulkPriceValue] = useState('');
   const [bulkCategoryId, setBulkCategoryId] = useState('');
+  const isDesktopViewport = useIsDesktopViewport();
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
 
@@ -270,14 +296,20 @@ export default function ProductManagementPage() {
   }, [products]);
 
   const summaryCounts = useMemo(() => {
-    const total = products.length;
-    const available = products.filter((p) => p.availability === AVAILABILITY.AVAILABLE).length;
-    const unavailable = products.filter(
-      (p) => p.availability === AVAILABILITY.UNAVAILABLE || p.availability === AVAILABILITY.OUT_OF_STOCK
-    ).length;
-    const hiddenFromWaiter = products.filter((p) => p.waiterVisible === false).length;
-    const limited = products.filter((p) => p.availability === AVAILABILITY.LIMITED).length;
-    return { total, available, unavailable, hiddenFromWaiter, limited };
+    let available = 0;
+    let unavailable = 0;
+    let hiddenFromWaiter = 0;
+    let limited = 0;
+    for (const p of products) {
+      if (p.availability === AVAILABILITY.AVAILABLE) available += 1;
+      else if (p.availability === AVAILABILITY.UNAVAILABLE || p.availability === AVAILABILITY.OUT_OF_STOCK) {
+        unavailable += 1;
+      } else if (p.availability === AVAILABILITY.LIMITED) {
+        limited += 1;
+      }
+      if (p.waiterVisible === false) hiddenFromWaiter += 1;
+    }
+    return { total: products.length, available, unavailable, hiddenFromWaiter, limited };
   }, [products]);
 
   const filteredProducts = useMemo(() => {
@@ -876,7 +908,8 @@ export default function ProductManagementPage() {
         />
       ) : (
         <>
-          {/* Desktop Table View */}
+          {isDesktopViewport ? (
+          /* Desktop Table View */
           <div className="card product-desktop-table" style={{ overflow: 'hidden' }}>
             <div className="data-table-wrap">
               <table className="data-table">
@@ -1090,8 +1123,8 @@ export default function ProductManagementPage() {
               </table>
             </div>
           </div>
-
-          {/* Mobile Responsive Card View */}
+          ) : (
+          /* Mobile Responsive Card View */
           <div className="product-mobile-list">
             <div className="card" style={{ padding: '0.65rem 0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: '0.84rem', fontWeight: 600 }}>
@@ -1243,6 +1276,7 @@ export default function ProductManagementPage() {
               );
             })}
           </div>
+          )}
 
           {/* Pagination Footer */}
           <div className="card product-pagination-bar">

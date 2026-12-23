@@ -193,6 +193,14 @@ export default function SettingsPage() {
     setClearUpiQr(false);
   }, [settings]);
 
+  useEffect(() => {
+    return () => {
+      if (upiPreview && upiPreview.startsWith('blob:')) {
+        URL.revokeObjectURL(upiPreview);
+      }
+    };
+  }, [upiPreview]);
+
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -226,6 +234,11 @@ export default function SettingsPage() {
   };
 
   const fallbackUpiUri = `upi://pay?pa=${encodeURIComponent(form.upiId || 'altaffoodcourt@upi')}&pn=${encodeURIComponent(form.upiMerchantName || 'Altaf Food Court')}&cu=INR`;
+  const [debouncedUpiUri, setDebouncedUpiUri] = useState(fallbackUpiUri);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedUpiUri(fallbackUpiUri), 250);
+    return () => window.clearTimeout(t);
+  }, [fallbackUpiUri]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.2rem', maxWidth: 900 }}>
@@ -511,7 +524,7 @@ export default function SettingsPage() {
             {upiPreview ? (
               <img src={upiPreview} alt="UPI QR Preview" style={{ width: 150, height: 150, objectFit: 'contain', background: '#fff', padding: 6, borderRadius: 10 }} />
             ) : (
-              <QrCodeDisplay value={fallbackUpiUri} size={150} alt="Dynamic UPI QR Preview" />
+              <QrCodeDisplay value={debouncedUpiUri} size={150} alt="Dynamic UPI QR Preview" />
             )}
             <span style={{ fontSize: '0.78rem', color: 'var(--color-muted)' }}>Customer Checkout UPI QR</span>
           </div>

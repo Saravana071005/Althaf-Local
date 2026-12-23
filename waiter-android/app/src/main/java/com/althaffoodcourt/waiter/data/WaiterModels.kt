@@ -1,11 +1,13 @@
 package com.althaffoodcourt.waiter.data
 
+import androidx.compose.runtime.Immutable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
+@Immutable
 data class WaiterUser(
     val id: String,
     val adminId: String,
@@ -13,6 +15,7 @@ data class WaiterUser(
     val role: String,
 )
 
+@Immutable
 data class SeatInfo(
     val seatId: String,
     val seatNumber: Int,
@@ -24,6 +27,7 @@ data class SeatInfo(
     val paymentStatus: String,
 )
 
+@Immutable
 data class BillGroupSummary(
     val id: String,
     val billGroupId: String,
@@ -44,6 +48,7 @@ data class BillGroupSummary(
     val orders: List<WaiterOrder>,
 )
 
+@Immutable
 data class TableSessionSummary(
     val id: String,
     val sessionCode: String,
@@ -60,6 +65,7 @@ data class TableSessionSummary(
     val openedByWaiterName: String,
 )
 
+@Immutable
 data class TableCardInfo(
     val tableNumber: Int,
     val tableName: String = "",
@@ -85,12 +91,14 @@ data class TableCardInfo(
     val activeOrders: List<WaiterOrder>,
 )
 
+@Immutable
 data class MenuCategory(
     val id: String,
     val name: String,
     val slug: String,
 )
 
+@Immutable
 data class MenuProduct(
     val id: String,
     val productId: String,
@@ -103,11 +111,13 @@ data class MenuProduct(
     val availabilityStatus: String,
 )
 
+@Immutable
 data class CartEntry(
     val product: MenuProduct,
     val quantity: Int,
 )
 
+@Immutable
 data class WaiterOrderItem(
     val itemId: String,
     val itemIndex: Int,
@@ -125,6 +135,7 @@ data class WaiterOrderItem(
     val servedAt: String?,
 )
 
+@Immutable
 data class WaiterOrder(
     val id: String,
     val orderCode: String,
@@ -157,6 +168,7 @@ data class WaiterOrder(
     val items: List<WaiterOrderItem>,
 )
 
+@Immutable
 data class WaiterAlertItem(
     val id: String,
     val title: String,
@@ -168,6 +180,7 @@ data class WaiterAlertItem(
     val isLocal: Boolean = false,
 )
 
+@Immutable
 data class ServerHealthInfo(
     val ok: Boolean,
     val dbConnected: Boolean,

@@ -11,6 +11,7 @@ import { Notification } from '../models/Notification.js';
 import { Order } from '../models/Order.js';
 import { Setting } from '../models/Setting.js';
 import { Table } from '../models/Table.js';
+import { getCachedRestaurantSettings } from './catalogCacheService.js';
 import { emitRoleEvent, emitWaiterEvent } from './socketService.js';
 
 export const DEFAULT_SERVING_DELAY_MINUTES = 8;
@@ -32,23 +33,21 @@ export function formatNotificationForClient(doc) {
 
 export async function getServingDelayThresholdMinutes(session = null) {
   if (!session) {
-    const cached = await cacheGetJson('settings:delay-threshold');
-    if (cached && Number.isFinite(Number(cached.minutes))) {
-      return Number(cached.minutes);
+    const cachedSett = await getCachedRestaurantSettings().catch(() => null);
+    const parsedCached = Number(cachedSett?.servingDelayThresholdMinutes);
+    if (Number.isFinite(parsedCached) && parsedCached >= 1 && parsedCached <= 120) {
+      return parsedCached;
     }
+    return DEFAULT_SERVING_DELAY_MINUTES;
   }
-  const q = Setting.findOne({ key: 'restaurant' }).select('servingDelayThresholdMinutes').lean();
-  if (session) q.session(session);
-  const sett = await q;
+  const sett = await Setting.findOne({ key: 'restaurant' })
+    .select('servingDelayThresholdMinutes')
+    .session(session)
+    .lean();
   const parsed = Number(sett?.servingDelayThresholdMinutes);
-  const result =
-    Number.isFinite(parsed) && parsed >= 1 && parsed <= 120
-      ? parsed
-      : DEFAULT_SERVING_DELAY_MINUTES;
-  if (!session) {
-    await cacheSetJson('settings:delay-threshold', { minutes: result }, 90);
-  }
-  return result;
+  return Number.isFinite(parsed) && parsed >= 1 && parsed <= 120
+    ? parsed
+    : DEFAULT_SERVING_DELAY_MINUTES;
 }
 
 export function scheduleBackgroundDelaySweep() {

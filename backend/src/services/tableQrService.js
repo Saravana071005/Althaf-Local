@@ -1214,7 +1214,10 @@ export async function ensureWaiterTableDailyAccess({
   return { allowed: true, tableDoc, businessDate, timezone };
 }
 
-export async function syncTableStateDoc(tableNumber, { actor = null, session = null } = {}) {
+export async function syncTableStateDoc(
+  tableNumber,
+  { actor = null, session = null, skipSessionRecalc = false } = {}
+) {
   const tblNum = Number(tableNumber);
   if (!Number.isInteger(tblNum) || tblNum < 1) return null;
   const opts = session ? { session } : {};
@@ -1222,28 +1225,33 @@ export async function syncTableStateDoc(tableNumber, { actor = null, session = n
   const tableDoc = await Table.findOne({ tableNumber: tblNum }).session(session);
   if (!tableDoc) return null;
 
-  const activeOrders = await Order.find({
-    tableNumber: tblNum,
-    sessionClosedAt: null,
-    orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
-    $or: [
-      { orderStatus: { $nin: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] } },
-      { paymentStatus: PAYMENT_STATUS.PENDING },
-    ],
-  })
-    .select('orderStatus paymentStatus totalAmount')
-    .session(session)
-    .lean();
+  const [activeOrders, fetchedOpenSession] = await Promise.all([
+    Order.find({
+      tableNumber: tblNum,
+      sessionClosedAt: null,
+      orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
+      $or: [
+        { orderStatus: { $nin: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] } },
+        { paymentStatus: PAYMENT_STATUS.PENDING },
+      ],
+    })
+      .select('orderStatus paymentStatus totalAmount')
+      .session(session)
+      .lean(),
+    TableSession.findOne({
+      tableNumber: tblNum,
+      status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
+    }).session(session),
+  ]);
 
   const hasActiveOrders = activeOrders.length > 0;
   let releasedAssignment = false;
-  let openSessionDoc = await TableSession.findOne({
-    tableNumber: tblNum,
-    status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
-  }).session(session);
+  let openSessionDoc = fetchedOpenSession;
 
   if (openSessionDoc) {
-    openSessionDoc = await recalculateTableSessionTotals(openSessionDoc._id, { session });
+    if (!skipSessionRecalc) {
+      openSessionDoc = await recalculateTableSessionTotals(openSessionDoc._id, { session });
+    }
     const [sessionOrders, sessionGroups] = await Promise.all([
       Order.find({
         $or: [
@@ -1397,7 +1405,9 @@ export async function syncTableStateDoc(tableNumber, { actor = null, session = n
     tableDoc.engagedAt = null;
     tableDoc.occupancyStatus = TABLE_OCCUPANCY.AVAILABLE;
   }
-  await tableDoc.save(opts);
+  if (tableDoc.isModified()) {
+    await tableDoc.save(opts);
+  }
   return { tableDoc: tableDoc.toObject(), releasedAssignment };
 }
 
@@ -2042,10 +2052,16 @@ export async function buildMonitoringPayload({
             .select('_id sessionCode tableNumber pendingAmount releasedAt')
             .lean(),
       includeQrTokens
-        ? TableQrToken.find().sort({ tableNumber: 1, version: -1 }).lean()
+        ? TableQrToken.find()
+            .select('_id tableNumber version status isActive publicRefCode')
+            .sort({ tableNumber: 1, version: -1 })
+            .lean()
         : Promise.resolve([]),
       includeQrTokens
-        ? CustomerQrToken.find().sort({ tableNumber: 1, version: -1 }).lean()
+        ? CustomerQrToken.find()
+            .select('_id tableNumber version status isActive publicRefCode')
+            .sort({ tableNumber: 1, version: -1 })
+            .lean()
         : Promise.resolve([]),
       includeWaiters
         ? AuditLog.find({
@@ -2101,8 +2117,10 @@ export async function buildMonitoringPayload({
     ...openSessIds,
     ...(includeWaiters ? releasedPendingSessions.map((s) => s._id) : []),
   ];
+  const rSessIds = includeWaiters ? releasedPendingSessions.map((s) => s._id) : [];
+  const rOrderIds = includeWaiters ? releasedPendingSessions.flatMap((s) => s.orderIds || []) : [];
 
-  const [allSessionBillGroups, openSessionAllOrders] = await measureDbCall(() =>
+  const [allSessionBillGroups, openSessionAllOrders, relOrders] = await measureDbCall(() =>
     Promise.all([
       allSessionIdsForGroups.length
         ? BillGroup.find({ sessionId: { $in: allSessionIdsForGroups } })
@@ -2121,6 +2139,19 @@ export async function buildMonitoringPayload({
             .sort({ createdAt: 1, _id: 1 })
             .lean()
         : Promise.resolve([]),
+      includeWaiters && releasedPendingSessions.length > 0
+        ? Order.find({
+            $or: [
+              { tableSession: { $in: rSessIds } },
+              ...(rOrderIds.length ? [{ _id: { $in: rOrderIds } }] : []),
+            ],
+          })
+            .select(
+              '_id orderCode orderType orderStatus paymentStatus paymentMethod tableNumber tableSessionId tableSession tableSessionCode items subtotalAmount totalAmount assignedWaiterId assignedWaiterName customerName customerMobile cancelledReason cancelledAt createdAt'
+            )
+            .sort({ createdAt: 1, _id: 1 })
+            .lean()
+        : Promise.resolve([]),
     ])
   );
 
@@ -2133,19 +2164,6 @@ export async function buildMonitoringPayload({
 
   let releasedSessionOrdersBySessId = new Map();
   if (includeWaiters && releasedPendingSessions.length > 0) {
-    const rSessIds = releasedPendingSessions.map((s) => s._id);
-    const rOrderIds = releasedPendingSessions.flatMap((s) => s.orderIds || []);
-    const relOrders = await Order.find({
-      $or: [
-        { tableSession: { $in: rSessIds } },
-        ...(rOrderIds.length ? [{ _id: { $in: rOrderIds } }] : []),
-      ],
-    })
-      .select(
-        '_id orderCode orderType orderStatus paymentStatus paymentMethod tableNumber tableSessionId tableSession tableSessionCode items subtotalAmount totalAmount assignedWaiterId assignedWaiterName customerName customerMobile cancelledReason cancelledAt createdAt'
-      )
-      .sort({ createdAt: 1, _id: 1 })
-      .lean();
     for (const s of releasedPendingSessions) {
       const idSet = new Set((s.orderIds || []).map((id) => String(id)));
       releasedSessionOrdersBySessId.set(
@@ -2170,7 +2188,8 @@ export async function buildMonitoringPayload({
     if (!customerQrByTable.has(doc.tableNumber)) customerQrByTable.set(doc.tableNumber, doc);
   }
 
-  // Safe stale-state reconciliation before formatting monitoring payload
+  // Background stale-state reconciliation (never blocks GET hot path across WAN DB hops)
+  const staleTablesToSync = [];
   for (const tbl of tables) {
     const tblNum = Number(tbl.tableNumber);
     const tblActiveOrders = orders.filter((o) => Number(o.tableNumber) === tblNum);
@@ -2195,14 +2214,22 @@ export async function buildMonitoringPayload({
           (billGroupsBySessionId.get(String(openSess._id)) || []).every((g) => g.paymentStatus === 'PAID')));
 
     if (isStaleMismatch || hasDeadOpenSession) {
-      const syncRes = await syncTableStateDoc(tblNum).catch(() => null);
-      if (syncRes?.tableDoc) {
-        Object.assign(tbl, syncRes.tableDoc);
-        if (!syncRes.tableDoc.currentSessionId) {
-          openSessionByTable.delete(tblNum);
-        }
+      staleTablesToSync.push(tblNum);
+      if (isStaleMismatch) {
+        tbl.currentStatus = TABLE_STATUS.AVAILABLE;
+        tbl.occupancyStatus = TABLE_OCCUPANCY.AVAILABLE;
+        tbl.assignedWaiter = null;
+        tbl.assignedWaiterId = '';
+        tbl.assignedWaiterName = '';
+        tbl.engagedAt = null;
+        tbl.currentSessionId = null;
       }
     }
+  }
+  if (staleTablesToSync.length > 0) {
+    setImmediate(() => {
+      Promise.all(staleTablesToSync.map((n) => syncTableStateDoc(n).catch(() => null))).catch(() => {});
+    });
   }
 
   const monitoredTables = tables.map((tbl) => {

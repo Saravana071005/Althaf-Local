@@ -26,30 +26,35 @@ export default function KitchenDashboardPage() {
     showToast,
   } = useAdmin();
   const [queueView, setQueueView] = useState('all');
-  const [busyKey, setBusyKey] = useState('');
+  const [busyKeys, setBusyKeys] = useState(() => new Set());
+  const setKeyBusy = (key, active) => {
+    setBusyKeys((prev) => {
+      const next = new Set(prev);
+      if (active) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+  const isBusy = (key) => busyKeys.has(key);
+  const isOrderBusy = (orderId) => Array.from(busyKeys).some((k) => k.startsWith(`${orderId}:`));
 
   // Chef sees ONLY accepted/active kitchen orders (ACCEPTED, PREPARING, READY)
   const kitchenOrders = useMemo(
-    () =>
-      orders
-        .map((order) => ({
-          ...order,
-          orderType: order.orderType === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINING',
-          orderStatus: normalizeOrderStatus(order.orderStatus, order.paymentStatus),
-        }))
-        .filter((o) => CHEF_VISIBLE_STATUSES.includes(o.orderStatus)),
+    () => orders.filter((o) => CHEF_VISIBLE_STATUSES.includes(o.orderStatus)),
     [orders]
   );
 
-  const acceptedCount = kitchenOrders.filter(
-    (o) => o.orderStatus === ORDER_STATUS.ACCEPTED
-  ).length;
-  const preparingCount = kitchenOrders.filter(
-    (o) => o.orderStatus === ORDER_STATUS.PREPARING
-  ).length;
-  const readyCount = kitchenOrders.filter(
-    (o) => o.orderStatus === ORDER_STATUS.READY
-  ).length;
+  const { acceptedCount, preparingCount, readyCount } = useMemo(() => {
+    let accepted = 0;
+    let preparing = 0;
+    let ready = 0;
+    for (const o of kitchenOrders) {
+      if (o.orderStatus === ORDER_STATUS.ACCEPTED) accepted += 1;
+      else if (o.orderStatus === ORDER_STATUS.PREPARING) preparing += 1;
+      else if (o.orderStatus === ORDER_STATUS.READY) ready += 1;
+    }
+    return { acceptedCount: accepted, preparingCount: preparing, readyCount: ready };
+  }, [kitchenOrders]);
 
   const visibleOrders = useMemo(() => {
     const filtered = kitchenOrders.filter((order) => {
@@ -74,27 +79,28 @@ export default function KitchenDashboardPage() {
 
   const handleItemTransition = async (orderId, itemId, nextItemStatus) => {
     const key = `${orderId}:${itemId}:${nextItemStatus}`;
-    if (busyKey) return;
-    setBusyKey(key);
+    const itemLockPrefix = `${orderId}:${itemId}:`;
+    if (Array.from(busyKeys).some((k) => k.startsWith(itemLockPrefix))) return;
+    setKeyBusy(key, true);
     try {
       await updateKitchenOrderItemStatus(orderId, itemId, nextItemStatus);
     } catch (err) {
       showToast(err.message || 'Unable to update item status.', 'error');
     } finally {
-      setBusyKey('');
+      setKeyBusy(key, false);
     }
   };
 
   const handleOrderTransition = async (orderId, nextStatus) => {
     const key = `${orderId}:ALL:${nextStatus}`;
-    if (busyKey) return;
-    setBusyKey(key);
+    if (isOrderBusy(orderId)) return;
+    setKeyBusy(key, true);
     try {
       await updateKitchenOrderStatus(orderId, nextStatus);
     } catch (err) {
       showToast(err.message || 'Unable to update kitchen order status.', 'error');
     } finally {
-      setBusyKey('');
+      setKeyBusy(key, false);
     }
   };
 
@@ -282,13 +288,13 @@ export default function KitchenDashboardPage() {
                                 <button
                                   type="button"
                                   className="btn btn-primary btn-sm"
-                                  disabled={Boolean(busyKey)}
+                                  disabled={isBusy(`${order._id}:${itemId}:${ITEM_STATUS.PREPARING}`) || isBusy(`${order._id}:${itemId}:${ITEM_STATUS.READY}`)}
                                   onClick={() =>
                                     handleItemTransition(order._id, itemId, ITEM_STATUS.PREPARING)
                                   }
                                 >
                                   <Flame size={13} />
-                                  {busyKey === `${order._id}:${itemId}:${ITEM_STATUS.PREPARING}`
+                                  {isBusy(`${order._id}:${itemId}:${ITEM_STATUS.PREPARING}`)
                                     ? 'Updating...'
                                     : 'Start Preparing'}
                                 </button>
@@ -298,13 +304,13 @@ export default function KitchenDashboardPage() {
                                 <button
                                   type="button"
                                   className="btn btn-success btn-sm"
-                                  disabled={Boolean(busyKey)}
+                                  disabled={isBusy(`${order._id}:${itemId}:${ITEM_STATUS.PREPARING}`) || isBusy(`${order._id}:${itemId}:${ITEM_STATUS.READY}`)}
                                   onClick={() =>
                                     handleItemTransition(order._id, itemId, ITEM_STATUS.READY)
                                   }
                                 >
                                   <CheckCircle2 size={13} />
-                                  {busyKey === `${order._id}:${itemId}:${ITEM_STATUS.READY}`
+                                  {isBusy(`${order._id}:${itemId}:${ITEM_STATUS.READY}`)
                                     ? 'Updating...'
                                     : 'Mark Ready'}
                                 </button>
@@ -354,7 +360,7 @@ export default function KitchenDashboardPage() {
                           type="button"
                           className="btn btn-outline btn-sm"
                           style={{ flex: 1 }}
-                          disabled={Boolean(busyKey)}
+                          disabled={isOrderBusy(order._id)}
                           onClick={() => handleOrderTransition(order._id, ORDER_STATUS.PREPARING)}
                         >
                           <Flame size={14} /> Start All Items
@@ -365,7 +371,7 @@ export default function KitchenDashboardPage() {
                           type="button"
                           className="btn btn-outline btn-sm"
                           style={{ flex: 1 }}
-                          disabled={Boolean(busyKey)}
+                          disabled={isOrderBusy(order._id)}
                           onClick={() => handleOrderTransition(order._id, ORDER_STATUS.READY)}
                         >
                           <CheckCircle2 size={14} /> Mark Remaining Ready

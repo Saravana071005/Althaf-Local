@@ -10,6 +10,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.althaffoodcourt.waiter.BuildConfig
 import com.althaffoodcourt.waiter.data.BillGroupSummary
 import com.althaffoodcourt.waiter.data.CartEntry
 import com.althaffoodcourt.waiter.data.MenuCategory
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class WaiterTab(val label: String) {
     TABLES("Tables"),
@@ -106,9 +108,15 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     private var pendingBillGroupRequestId: String = UUID.randomUUID().toString()
     private var refreshJob: Job? = null
     private var debouncedRefreshJob: Job? = null
+    private var debouncedTableRefreshJob: Job? = null
     private var menuJob: Job? = null
     private var lastDashboardFetchMs: Long = 0L
     private var lastMenuFetchMs: Long = 0L
+    @Volatile
+    private var isAppForeground: Boolean = true
+    @Volatile
+    private var hadSocketDisconnect: Boolean = false
+    private val alertInFlight = AtomicBoolean(false)
 
     private val _tickerFlow = MutableStateFlow(System.currentTimeMillis())
     val tickerFlow: StateFlow<Long> = _tickerFlow.asStateFlow()
@@ -123,12 +131,20 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<WaiterUiState> = _uiState.asStateFlow()
 
     private val socketManager = WaiterSocketManager(
+        okHttpClient = api.socketOkHttpClient,
         onStateChanged = { state, _ ->
             _uiState.update { it.copy(socketState = state) }
-            if (state == SocketConnState.CONNECTED) {
-                scheduleCoalescedDashboardRefresh(delayMs = 150L)
-                _uiState.value.selectedTableNumber?.let { curTbl ->
-                    loadTableMenu(curTbl)
+            if (state == SocketConnState.DISCONNECTED || state == SocketConnState.ERROR) {
+                hadSocketDisconnect = true
+            } else if (state == SocketConnState.CONNECTED) {
+                val shouldSync = hadSocketDisconnect ||
+                    (System.currentTimeMillis() - lastDashboardFetchMs) > 2500L
+                hadSocketDisconnect = false
+                if (shouldSync) {
+                    scheduleCoalescedDashboardRefresh(delayMs = 150L)
+                    _uiState.value.selectedTableNumber?.let { curTbl ->
+                        scheduleCoalescedTableRefresh(curTbl, delayMs = 200L)
+                    }
                 }
             }
         },
@@ -143,17 +159,20 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startTimersAndPolling() {
-        // Dedicated 1s ticker updates only timer leaf text without recomposing tables/menu/orders
+        // Dedicated 1s ticker updates only timer leaf text while app is in foreground
         viewModelScope.launch {
             while (true) {
                 delay(1000L)
-                _tickerFlow.value = System.currentTimeMillis()
+                if (isAppForeground && _uiState.value.user != null) {
+                    _tickerFlow.value = System.currentTimeMillis()
+                }
             }
         }
         viewModelScope.launch {
             var tick = 0
             while (true) {
                 delay(5000L)
+                if (!isAppForeground) continue
                 tick += 1
                 val st = _uiState.value
                 if (st.user != null && prefs.getToken() != null) {
@@ -176,35 +195,43 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        // Unblock dashboard & connect socket immediately using cached session; verify token in parallel
+        _uiState.update { it.copy(restoringSession = false, user = cachedUser) }
+        connectAndLoad(baseUrl, token)
+
         viewModelScope.launch {
             try {
                 val liveUser = api.fetchMe(baseUrl, token)
                 prefs.saveSession(token, liveUser)
-                _uiState.update { it.copy(restoringSession = false, user = liveUser) }
-                connectAndLoad(baseUrl, token)
+                _uiState.update { it.copy(user = liveUser) }
             } catch (e: ApiException) {
                 if (e.code == 401 || e.code == 403) {
-                    prefs.clearSession()
-                    _uiState.update { it.copy(restoringSession = false, user = null) }
+                    logout()
+                    _uiState.update { it.copy(loginError = "Session expired. Please sign in again.") }
                 } else {
-                    _uiState.update {
-                        it.copy(restoringSession = false, user = cachedUser, errorBanner = e.message)
-                    }
-                    connectAndLoad(baseUrl, token)
+                    _uiState.update { it.copy(errorBanner = e.message) }
                 }
             }
         }
     }
 
     fun onAppResumed() {
+        isAppForeground = true
+        _tickerFlow.value = System.currentTimeMillis()
         val token = prefs.getToken() ?: return
         val st = _uiState.value
-        if (st.user != null) {
+        if (!st.restoringSession && st.user != null) {
             if (st.socketState != SocketConnState.CONNECTED) {
                 socketManager.connect(st.serverUrl, token)
             }
-            refreshDashboard(silent = true)
+            if ((System.currentTimeMillis() - lastDashboardFetchMs) > 2000L || st.socketState != SocketConnState.CONNECTED) {
+                refreshDashboard(silent = true)
+            }
         }
+    }
+
+    fun onAppPaused() {
+        isAppForeground = false
     }
 
     fun testServerHealth(rawUrl: String = _uiState.value.serverUrl) {
@@ -241,6 +268,13 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun logout() {
+        refreshJob?.cancel()
+        debouncedRefreshJob?.cancel()
+        debouncedTableRefreshJob?.cancel()
+        menuJob?.cancel()
+        lastDashboardFetchMs = 0L
+        lastMenuFetchMs = 0L
+        hadSocketDisconnect = false
         socketManager.disconnect()
         prefs.clearSession()
         _uiState.update {
@@ -248,8 +282,14 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 user = null,
                 tables = emptyList(),
                 myOrders = emptyList(),
+                alerts = emptyList(),
+                localAlerts = emptyList(),
                 cart = emptyMap(),
                 selectedTableNumber = null,
+                selectedTableSeats = emptyList(),
+                selectedTableBillGroups = emptyList(),
+                selectedBillGroupId = null,
+                selectedTableSession = null,
                 errorBanner = null,
                 successBanner = null,
             )
@@ -303,7 +343,7 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     fun selectTab(tab: WaiterTab) {
         _uiState.update { it.copy(activeTab = tab) }
         if (tab == WaiterTab.CREATE_ORDER && _uiState.value.selectedTableNumber != null && _uiState.value.products.isEmpty()) {
-            loadTableMenu(_uiState.value.selectedTableNumber!!)
+            loadTableMenu(_uiState.value.selectedTableNumber!!, silent = true)
         }
     }
 
@@ -315,6 +355,16 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun scheduleCoalescedTableRefresh(tableNumber: Int, delayMs: Long = 280L) {
+        debouncedTableRefreshJob?.cancel()
+        debouncedTableRefreshJob = viewModelScope.launch {
+            delay(delayMs)
+            if (_uiState.value.selectedTableNumber == tableNumber) {
+                loadTableMenu(tableNumber, silent = true)
+            }
+        }
+    }
+
     fun selectAndOpenTable(tableNumber: Int) {
         val token = prefs.getToken() ?: return
         val baseUrl = _uiState.value.serverUrl
@@ -323,9 +373,9 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
             existingTbl?.currentSession != null ||
             existingTbl?.billGroups?.isNotEmpty() == true
         val hasWarmMenu = _uiState.value.products.isNotEmpty() &&
-            (System.currentTimeMillis() - lastMenuFetchMs) < 30_000L
+            (System.currentTimeMillis() - lastMenuFetchMs) < 90_000L
 
-        val uiStartNs = System.nanoTime()
+        val uiStartNs = if (BuildConfig.DEBUG) System.nanoTime() else 0L
         menuJob?.cancel()
         val firstOpenBgId = existingTbl?.billGroups?.firstOrNull { it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING") }?.id
         if (hasWarmMenu) {
@@ -346,7 +396,9 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                     errorBanner = null,
                 )
             }
-            Log.d("WaiterPerf", "UI selectAndOpenTable(warm) in ${"%.2f".format((System.nanoTime() - uiStartNs) / 1e6)}ms")
+            if (BuildConfig.DEBUG) {
+                Log.d("WaiterPerf", "UI selectAndOpenTable(warm) in ${"%.2f".format((System.nanoTime() - uiStartNs) / 1e6)}ms")
+            }
         } else {
             _uiState.update {
                 it.copy(
@@ -373,6 +425,28 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { st ->
                     val offset = menu.serverNowMs?.let { it - System.currentTimeMillis() }
                         ?: st.serverClockOffsetMs
+                    val stillSelected = st.selectedTableNumber == tableNumber
+                    val updatedTables = st.tables.map { tbl ->
+                        if (tbl.tableNumber == tableNumber) {
+                            tbl.copy(
+                                seatCount = menu.seatCount,
+                                seats = menu.seats,
+                                billGroups = menu.billGroups,
+                                currentStatus = menu.currentStatus,
+                                currentSession = menu.currentSession ?: tbl.currentSession,
+                                activeOrders = menu.activeOrders,
+                                orderCount = menu.activeOrders.size,
+                            )
+                        } else tbl
+                    }
+                    if (!stillSelected) {
+                        return@update st.copy(
+                            categories = menu.categories,
+                            products = menu.products,
+                            tables = updatedTables,
+                            serverClockOffsetMs = offset,
+                        )
+                    }
                     val liveActiveFound = menu.activeOrders.isNotEmpty() || menu.currentSession != null || menu.billGroups.isNotEmpty()
                     val keepAddMenu = st.cart.isNotEmpty() || (st.showAddFoodMenu && !liveActiveFound)
                     val openBgIds = menu.billGroups.filter { it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING") }.map { it.id }
@@ -390,19 +464,7 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                         activeTab = WaiterTab.CREATE_ORDER,
                         categories = menu.categories,
                         products = menu.products,
-                        tables = st.tables.map { tbl ->
-                            if (tbl.tableNumber == tableNumber) {
-                                tbl.copy(
-                                    seatCount = menu.seatCount,
-                                    seats = menu.seats,
-                                    billGroups = menu.billGroups,
-                                    currentStatus = menu.currentStatus,
-                                    currentSession = menu.currentSession ?: tbl.currentSession,
-                                    activeOrders = menu.activeOrders,
-                                    orderCount = menu.activeOrders.size,
-                                )
-                            } else tbl
-                        },
+                        tables = updatedTables,
                         serverClockOffsetMs = offset,
                     )
                 }
@@ -413,18 +475,41 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun loadTableMenu(tableNumber: Int) {
+    fun loadTableMenu(tableNumber: Int, silent: Boolean = false) {
         val token = prefs.getToken() ?: return
         val baseUrl = _uiState.value.serverUrl
         menuJob?.cancel()
         menuJob = viewModelScope.launch {
-            _uiState.update { it.copy(loadingMenu = true, errorBanner = null) }
+            if (!silent && _uiState.value.products.isEmpty()) {
+                _uiState.update { it.copy(loadingMenu = true, errorBanner = null) }
+            }
             try {
                 val menu = api.fetchTableMenuAndOrders(baseUrl, token, tableNumber)
                 lastMenuFetchMs = System.currentTimeMillis()
                 _uiState.update { st ->
                     val offset = menu.serverNowMs?.let { it - System.currentTimeMillis() }
                         ?: st.serverClockOffsetMs
+                    val updatedTables = st.tables.map { tbl ->
+                        if (tbl.tableNumber == tableNumber) {
+                            tbl.copy(
+                                seatCount = menu.seatCount,
+                                seats = menu.seats,
+                                billGroups = menu.billGroups,
+                                currentStatus = menu.currentStatus,
+                                currentSession = menu.currentSession ?: tbl.currentSession,
+                                activeOrders = menu.activeOrders,
+                                orderCount = menu.activeOrders.size,
+                            )
+                        } else tbl
+                    }
+                    if (st.selectedTableNumber != tableNumber) {
+                        return@update st.copy(
+                            categories = menu.categories,
+                            products = menu.products,
+                            tables = updatedTables,
+                            serverClockOffsetMs = offset,
+                        )
+                    }
                     val liveActiveFound = menu.activeOrders.isNotEmpty() || menu.currentSession != null || menu.billGroups.isNotEmpty()
                     val keepAddMenu = st.cart.isNotEmpty() || (st.showAddFoodMenu && !liveActiveFound)
                     val openBgIds = menu.billGroups.filter { it.paymentStatus != "PAID" && it.status in listOf("ACTIVE", "PAYMENT_PENDING") }.map { it.id }
@@ -440,19 +525,7 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                         showAddFoodMenu = keepAddMenu,
                         categories = menu.categories,
                         products = menu.products,
-                        tables = st.tables.map { tbl ->
-                            if (tbl.tableNumber == tableNumber) {
-                                tbl.copy(
-                                    seatCount = menu.seatCount,
-                                    seats = menu.seats,
-                                    billGroups = menu.billGroups,
-                                    currentStatus = menu.currentStatus,
-                                    currentSession = menu.currentSession ?: tbl.currentSession,
-                                    activeOrders = menu.activeOrders,
-                                    orderCount = menu.activeOrders.size,
-                                )
-                            } else tbl
-                        },
+                        tables = updatedTables,
                         serverClockOffsetMs = offset,
                     )
                 }
@@ -532,8 +605,8 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                         successBanner = "Created ${created.groupName} (${created.seatLabels.joinToString(", ")}) on Table 0$tbl",
                     )
                 }
-                loadTableMenu(tbl)
-                refreshDashboard(silent = true)
+                loadTableMenu(tbl, silent = true)
+                scheduleCoalescedDashboardRefresh(delayMs = 200L)
             } catch (e: ApiException) {
                 _uiState.update { it.copy(creatingBillGroup = false, billGroupError = e.message) }
             }
@@ -568,8 +641,8 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                         successBanner = "Moved ${seat.label} safely.",
                     )
                 }
-                loadTableMenu(tbl)
-                refreshDashboard(silent = true)
+                loadTableMenu(tbl, silent = true)
+                scheduleCoalescedDashboardRefresh(delayMs = 200L)
             } catch (e: ApiException) {
                 _uiState.update { it.copy(movingSeat = false, billGroupError = e.message) }
             }
@@ -745,12 +818,39 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                         successBanner = "Order ${created.orderCode} added to Table 0$tableNum session • Sent for Admin confirmation.",
                     )
                 }
-                refreshDashboard(silent = true)
-                loadTableMenu(tableNum)
+                scheduleCoalescedTableRefresh(tableNum, delayMs = 150L)
+                scheduleCoalescedDashboardRefresh(delayMs = 200L)
             } catch (e: ApiException) {
                 _uiState.update { it.copy(submittingOrder = false, errorBanner = e.message) }
             }
         }
+    }
+
+    private fun patchOrderAcrossState(
+        st: WaiterUiState,
+        orderId: String,
+        transform: (WaiterOrder) -> WaiterOrder,
+    ): WaiterUiState {
+        return st.copy(
+            myOrders = st.myOrders.map { if (it.id == orderId) transform(it) else it },
+            tables = st.tables.map { tbl ->
+                if (tbl.activeOrders.any { it.id == orderId }) {
+                    tbl.copy(
+                        activeOrders = tbl.activeOrders.map { if (it.id == orderId) transform(it) else it },
+                        billGroups = tbl.billGroups.map { bg ->
+                            if (bg.orders.any { it.id == orderId }) {
+                                bg.copy(orders = bg.orders.map { if (it.id == orderId) transform(it) else it })
+                            } else bg
+                        },
+                    )
+                } else tbl
+            },
+            selectedTableBillGroups = st.selectedTableBillGroups.map { bg ->
+                if (bg.orders.any { it.id == orderId }) {
+                    bg.copy(orders = bg.orders.map { if (it.id == orderId) transform(it) else it })
+                } else bg
+            },
+        )
     }
 
     fun markItemServed(orderId: String, itemId: String, itemName: String) {
@@ -764,13 +864,12 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val updated = api.markItemServed(baseUrl, token, orderId, itemId)
                 _uiState.update { cur ->
-                    cur.copy(
+                    patchOrderAcrossState(cur, updated.id) { updated }.copy(
                         inFlightServeKeys = cur.inFlightServeKeys - key,
-                        myOrders = cur.myOrders.map { if (it.id == updated.id) updated else it },
                         successBanner = "$itemName marked Served.",
                     )
                 }
-                refreshDashboard(silent = true)
+                scheduleCoalescedDashboardRefresh(delayMs = 220L)
             } catch (e: ApiException) {
                 _uiState.update { it.copy(inFlightServeKeys = it.inFlightServeKeys - key, errorBanner = e.message) }
             }
@@ -791,14 +890,13 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val updated = api.cancelOrder(baseUrl, token, orderId, reason)
                 _uiState.update { cur ->
-                    cur.copy(
+                    patchOrderAcrossState(cur, updated.id) { updated }.copy(
                         inFlightCancelIds = cur.inFlightCancelIds - orderId,
                         cancelTargetOrder = null,
-                        myOrders = cur.myOrders.map { if (it.id == updated.id) updated else it },
                         successBanner = "Order $orderCode cancelled cleanly.",
                     )
                 }
-                refreshDashboard(silent = true)
+                scheduleCoalescedDashboardRefresh(delayMs = 220L)
             } catch (e: ApiException) {
                 _uiState.update { it.copy(inFlightCancelIds = it.inFlightCancelIds - orderId, errorBanner = e.message) }
             }
@@ -832,7 +930,7 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun handleSocketSignal(eventName: String, payload: JSONObject?) {
-        val signalStartNs = System.nanoTime()
+        val signalStartNs = if (BuildConfig.DEBUG) System.nanoTime() else 0L
         val serverNowIso = payload?.optString("serverNow", "")?.takeIf { it.isNotBlank() }
             ?: payload?.optString("emittedAt", "")
         val parsedServerNowMs = ServerTimeUtils.parseIsoMs(serverNowIso)
@@ -844,23 +942,19 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         val orderId = payload?.optString("orderId", "")?.takeIf { it.isNotBlank() }
         val tblNum = if (payload != null && !payload.isNull("tableNumber")) payload.optInt("tableNumber") else null
 
-        // Optimistically patch in-memory order/item state immediately (<2ms) before debounced server sync
+        // Optimistically patch in-memory order/item state across myOrders + tables + billGroups (<2ms)
         when (eventName) {
             "waiter:order:confirmed" -> {
                 if (orderId != null) {
                     _uiState.update { st ->
-                        st.copy(
-                            myOrders = st.myOrders.map { ord ->
-                                if (ord.id == orderId) {
-                                    ord.copy(
-                                        orderStatus = "ACCEPTED",
-                                        acceptedAt = payload.optString("acceptedAt", "").ifBlank { ord.acceptedAt },
-                                        kitchenSentAt = payload.optString("kitchenSentAt", "").ifBlank { ord.kitchenSentAt },
-                                        items = ord.items.map { it.copy(itemStatus = if (it.itemStatus == "PENDING") "CONFIRMED" else it.itemStatus) },
-                                    )
-                                } else ord
-                            }
-                        )
+                        patchOrderAcrossState(st, orderId) { ord ->
+                            ord.copy(
+                                orderStatus = "ACCEPTED",
+                                acceptedAt = payload?.optString("acceptedAt", "").orEmpty().ifBlank { ord.acceptedAt },
+                                kitchenSentAt = payload?.optString("kitchenSentAt", "").orEmpty().ifBlank { ord.kitchenSentAt },
+                                items = ord.items.map { it.copy(itemStatus = if (it.itemStatus == "PENDING") "CONFIRMED" else it.itemStatus) },
+                            )
+                        }
                     }
                 }
                 playAlert(urgent = false)
@@ -871,17 +965,13 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 val reason = payload?.optString("rejectedReason", "").orEmpty()
                 if (orderId != null) {
                     _uiState.update { st ->
-                        st.copy(
-                            myOrders = st.myOrders.map { ord ->
-                                if (ord.id == orderId) {
-                                    ord.copy(
-                                        orderStatus = "REJECTED",
-                                        rejectedReason = reason,
-                                        items = ord.items.map { it.copy(itemStatus = "CANCELLED") },
-                                    )
-                                } else ord
-                            }
-                        )
+                        patchOrderAcrossState(st, orderId) { ord ->
+                            ord.copy(
+                                orderStatus = "REJECTED",
+                                rejectedReason = reason,
+                                items = ord.items.map { it.copy(itemStatus = "CANCELLED") },
+                            )
+                        }
                     }
                 }
                 playAlert(urgent = true)
@@ -894,22 +984,18 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 val readyItemId = itemObj?.optString("itemId", "")?.takeIf { it.isNotBlank() }
                 if (orderId != null && readyItemId != null) {
                     _uiState.update { st ->
-                        st.copy(
-                            myOrders = st.myOrders.map { ord ->
-                                if (ord.id == orderId) {
-                                    ord.copy(
-                                        items = ord.items.map { it ->
-                                            if (it.itemId == readyItemId) {
-                                                it.copy(
-                                                    itemStatus = "READY",
-                                                    kitchenReadyAt = itemObj.optString("kitchenReadyAt", "").ifBlank { it.kitchenReadyAt },
-                                                )
-                                            } else it
-                                        }
-                                    )
-                                } else ord
-                            }
-                        )
+                        patchOrderAcrossState(st, orderId) { ord ->
+                            ord.copy(
+                                items = ord.items.map { it ->
+                                    if (it.itemId == readyItemId) {
+                                        it.copy(
+                                            itemStatus = "READY",
+                                            kitchenReadyAt = itemObj?.optString("kitchenReadyAt", "").orEmpty().ifBlank { it.kitchenReadyAt },
+                                        )
+                                    } else it
+                                }
+                            )
+                        }
                     }
                 }
                 playAlert(urgent = true)
@@ -921,11 +1007,9 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 val nextStatus = payload?.optString("orderStatus", "")?.takeIf { it.isNotBlank() }
                 if (orderId != null && nextStatus != null) {
                     _uiState.update { st ->
-                        st.copy(
-                            myOrders = st.myOrders.map { ord ->
-                                if (ord.id == orderId) ord.copy(orderStatus = nextStatus) else ord
-                            }
-                        )
+                        patchOrderAcrossState(st, orderId) { ord ->
+                            ord.copy(orderStatus = nextStatus)
+                        }
                     }
                 }
             }
@@ -937,14 +1021,14 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 pushLocalAlert("Bill Settled", msg, "CONFIRMED", tblNum, null)
                 _uiState.value.selectedTableNumber?.let { curTbl ->
                     if (tblNum == null || curTbl == tblNum) {
-                        loadTableMenu(curTbl)
+                        scheduleCoalescedTableRefresh(curTbl, delayMs = 250L)
                     }
                 }
             }
             "table:billgroup:updated", "table:session:updated", "table:monitoring:updated", "table:updated" -> {
                 _uiState.value.selectedTableNumber?.let { curTbl ->
                     if (tblNum == null || curTbl == tblNum) {
-                        loadTableMenu(curTbl)
+                        scheduleCoalescedTableRefresh(curTbl, delayMs = 280L)
                     }
                 }
             }
@@ -980,7 +1064,7 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 _uiState.value.selectedTableNumber?.let { curTbl ->
                     if (tblNum == null || curTbl == tblNum) {
-                        loadTableMenu(curTbl)
+                        scheduleCoalescedTableRefresh(curTbl, delayMs = 280L)
                     }
                 }
             }
@@ -988,7 +1072,9 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                 playAlert(urgent = true)
             }
         }
-        Log.d("WaiterPerf", "UI socket $eventName applied in ${"%.2f".format((System.nanoTime() - signalStartNs) / 1e6)}ms")
+        if (BuildConfig.DEBUG) {
+            Log.d("WaiterPerf", "UI socket $eventName applied in ${"%.2f".format((System.nanoTime() - signalStartNs) / 1e6)}ms")
+        }
         scheduleCoalescedDashboardRefresh(delayMs = 300L)
     }
 
@@ -1015,15 +1101,19 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     private fun playAlert(urgent: Boolean) {
         if (!_uiState.value.soundEnabled) return
         viewModelScope.launch(Dispatchers.Default) {
-            try {
-                val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90)
-                tg.startTone(
-                    if (urgent) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_ACK,
-                    300,
-                )
-                delay(340L)
-                tg.release()
-            } catch (_: Exception) {
+            if (alertInFlight.compareAndSet(false, true)) {
+                try {
+                    val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90)
+                    tg.startTone(
+                        if (urgent) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_ACK,
+                        300,
+                    )
+                    delay(340L)
+                    tg.release()
+                } catch (_: Exception) {
+                } finally {
+                    alertInFlight.set(false)
+                }
             }
             try {
                 val ctx = getApplication<Application>()

@@ -39,18 +39,12 @@ function formatSettings(doc) {
 }
 
 export const getTableReleasePasswordStatus = asyncHandler(async (req, res) => {
-  const hasHash = Boolean(
-    await Setting.exists({
-      key: 'restaurant',
-      tableReleasePasswordHash: { $nin: ['', null] },
-    })
-  );
   const meta = await Setting.findOne({ key: 'restaurant' })
-    .select('tableReleasePasswordUpdatedAt tableReleasePasswordUpdatedBy')
+    .select('+tableReleasePasswordHash tableReleasePasswordUpdatedAt tableReleasePasswordUpdatedBy')
     .lean();
 
   return sendSuccess(res, {
-    hasTableReleasePassword: hasHash,
+    hasTableReleasePassword: Boolean(meta?.tableReleasePasswordHash),
     updatedAt: meta?.tableReleasePasswordUpdatedAt || null,
     updatedBy: meta?.tableReleasePasswordUpdatedBy || '',
   });

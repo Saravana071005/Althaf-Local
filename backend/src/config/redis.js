@@ -129,6 +129,18 @@ function attachSafeListeners(client, name) {
   });
 }
 
+function awaitWithTimeout(promise, ms) {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 export async function initRedis() {
   if (!isRedisConfigured()) {
     logStatusOnce('[Redis] REDIS_URL not set; running cleanly on MongoDB Atlas + in-process L1 cache fallback.');
@@ -145,16 +157,10 @@ export async function initRedis() {
       subClient = new Redis(env.redisUrl, buildRedisOptions({ keyPrefix: '' }));
       attachSafeListeners(subClient, 'invalidator');
 
-      await Promise.race([
-        redisClient.connect(),
-        new Promise((resolve) => setTimeout(resolve, env.redisConnectTimeoutMs || 2500)),
-      ]);
+      await awaitWithTimeout(redisClient.connect(), env.redisConnectTimeoutMs || 2500);
 
       try {
-        await Promise.race([
-          subClient.connect(),
-          new Promise((resolve) => setTimeout(resolve, env.redisConnectTimeoutMs || 2500)),
-        ]);
+        await awaitWithTimeout(subClient.connect(), env.redisConnectTimeoutMs || 2500);
         const channel = `${env.redisPrefix || 'althaf:'}${INVALIDATE_CHANNEL}`;
         await subClient.subscribe(channel);
         subClient.on('message', (_chan, message) => {
@@ -234,8 +240,9 @@ export async function cacheGetJson(key) {
       return null;
     }
     const parsed = JSON.parse(raw);
-    // Micro-populate L1 (max 2500ms) so repeat in-flight reads stay <0.2ms while respecting remote invalidation
-    setL1(key, parsed, 2500);
+    const l1ReadMs =
+      key.startsWith('user:auth:') || key.startsWith('catalog:') ? 15000 : 2500;
+    setL1(key, parsed, l1ReadMs);
     recordRedisTiming(elapsedMs, { hit: true });
     return parsed;
   } catch (err) {
@@ -247,10 +254,12 @@ export async function cacheGetJson(key) {
 
 export async function cacheSetJson(key, value, ttlSeconds = 30, { l1TtlMs = null } = {}) {
   const start = process.hrtime.bigint();
+  const maxL1WhenRedis =
+    key.startsWith('user:auth:') || key.startsWith('catalog:') ? 15000 : 3000;
   const effectiveL1Ms = l1TtlMs != null
     ? l1TtlMs
     : isRedisReady()
-      ? Math.min(ttlSeconds * 1000, 3000)
+      ? Math.min(ttlSeconds * 1000, maxL1WhenRedis)
       : ttlSeconds * 1000;
   setL1(key, value, effectiveL1Ms);
 
@@ -284,32 +293,43 @@ export async function cacheInvalidate(...keysOrPatterns) {
 
   const start = process.hrtime.bigint();
   try {
-    const exactKeys = [];
-    for (const pattern of flat) {
-      if (String(pattern).endsWith('*')) {
-        const prefix = String(pattern).slice(0, -1);
-        const fullPrefix = `${env.redisPrefix || 'althaf:'}${prefix}*`;
+    const pfx = env.redisPrefix || 'althaf:';
+    const literalKeys = [];
+    const patterns = [];
+    for (const entry of flat) {
+      const s = String(entry);
+      if (s.endsWith('*')) patterns.push(s);
+      else literalKeys.push(s);
+    }
+
+    const scannedKeys = await Promise.all(
+      patterns.map(async (pat) => {
+        const fullPrefix = `${pfx}${pat.slice(0, -1)}*`;
         let cursor = '0';
         let rounds = 0;
+        const found = [];
         do {
-          const [nextCursor, foundKeys] = await redisClient.scan(cursor, 'MATCH', fullPrefix, 'COUNT', 100);
+          const [nextCursor, foundKeys] = await redisClient.scan(cursor, 'MATCH', fullPrefix, 'COUNT', 200);
           cursor = nextCursor;
           rounds += 1;
           for (const fk of foundKeys || []) {
-            const pfx = env.redisPrefix || 'althaf:';
-            exactKeys.push(fk.startsWith(pfx) ? fk.slice(pfx.length) : fk);
+            found.push(fk.startsWith(pfx) ? fk.slice(pfx.length) : fk);
           }
-        } while (cursor !== '0' && rounds < 10);
+        } while (cursor !== '0' && rounds < 5);
+        return found;
+      })
+    );
+
+    const exactKeys = Array.from(new Set([...literalKeys, ...scannedKeys.flat()]));
+    if (exactKeys.length > 0) {
+      if (typeof redisClient.unlink === 'function') {
+        await redisClient.unlink(...exactKeys);
       } else {
-        exactKeys.push(String(pattern));
+        await redisClient.del(...exactKeys);
       }
     }
 
-    if (exactKeys.length > 0) {
-      await redisClient.del(...exactKeys);
-    }
-
-    const channel = `${env.redisPrefix || 'althaf:'}${INVALIDATE_CHANNEL}`;
+    const channel = `${pfx}${INVALIDATE_CHANNEL}`;
     await redisClient.publish(channel, JSON.stringify({ keys: flat })).catch(() => {});
   } catch (err) {
     lastRedisError = String(err?.message || 'Redis DEL failed').slice(0, 180);

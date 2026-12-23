@@ -61,7 +61,10 @@ export default function CustomersPage() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   useEffect(() => {
-    loadCustomers(search, { page, limit: 25 }).catch(() => {});
+    const t = window.setTimeout(() => {
+      loadCustomers(search, { page, limit: 25 }).catch(() => {});
+    }, search ? 280 : 0);
+    return () => window.clearTimeout(t);
   }, [loadCustomers, page, search]);
 
   const handleRefresh = useCallback(async () => {

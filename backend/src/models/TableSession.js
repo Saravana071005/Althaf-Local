@@ -200,8 +200,9 @@ tableSessionSchema.index(
   }
 );
 
-tableSessionSchema.index({ status: 1, releasedAt: -1 });
+tableSessionSchema.index({ status: 1, releasedAt: -1, createdAt: -1 });
 tableSessionSchema.index({ tableNumber: 1, openedAt: -1 });
+tableSessionSchema.index({ tableNumber: 1, businessDate: 1, sessionNumber: -1 });
 
 export const TableSession =
   mongoose.models.TableSession || mongoose.model('TableSession', tableSessionSchema);

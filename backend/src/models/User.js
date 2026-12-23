@@ -91,6 +91,7 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ role: 1, adminId: 1 });
+userSchema.index({ role: 1, createdAt: -1 });
 
 userSchema.pre('validate', function syncNormalizedId(next) {
   if (this.adminId) {
@@ -118,8 +119,12 @@ export async function findUserByLoginId(
   };
 
   const normalizedKey = normalizeUserIdKey(cleanId);
-  const ciRegex = new RegExp(`^${escapeRegex(cleanId)}$`, 'i');
-  return runQuery({
-    $or: [{ adminId: cleanId }, { normalizedId: normalizedKey }, { adminId: ciRegex }],
+  // Index-first exact lookup (1ms EXPRESS_IXSCAN), falling back to regex only for legacy docs missing normalizedId
+  const exactMatch = await runQuery({
+    $or: [{ normalizedId: normalizedKey }, { adminId: cleanId }],
   });
+  if (exactMatch) return exactMatch;
+
+  const ciRegex = new RegExp(`^${escapeRegex(cleanId)}$`, 'i');
+  return runQuery({ adminId: ciRegex });
 }

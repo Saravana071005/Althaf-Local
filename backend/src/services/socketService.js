@@ -1,14 +1,11 @@
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
-import mongoose from 'mongoose';
 import { env, isOriginAllowed } from '../config/env.js';
 import {
-  cacheGetJson,
   cacheInvalidate,
-  cacheSetJson,
   createSocketIoRedisAdapter,
 } from '../config/redis.js';
-import { User } from '../models/User.js';
+import { resolveAuthenticatedUser } from '../middleware/authMiddleware.js';
 import { normalizeUserRole } from '../utils/userRoles.js';
 
 let ioInstance = null;
@@ -94,28 +91,10 @@ export function initSocketServer(httpServer) {
       try {
         const decoded = jwt.verify(String(rawToken).trim(), env.jwtSecret);
         const userId = String(decoded?.sub || '').trim();
-        if (mongoose.Types.ObjectId.isValid(userId)) {
-          const cacheKey = `user:auth:${userId}`;
-          let user = await cacheGetJson(cacheKey);
-          if (!user) {
-            const dbUser = await User.findById(userId)
-              .select('_id adminId name role isActive')
-              .lean();
-            if (dbUser) {
-              user = {
-                _id: String(dbUser._id),
-                adminId: dbUser.adminId,
-                name: dbUser.name,
-                role: normalizeUserRole(dbUser.role),
-                isActive: dbUser.isActive !== false,
-              };
-              await cacheSetJson(cacheKey, user, 45);
-            }
-          }
-          if (user && user.isActive !== false) {
-            socket.data.userId = userId;
-            socket.data.role = normalizeUserRole(user.role);
-          }
+        const user = await resolveAuthenticatedUser(userId);
+        if (user && user.isActive !== false) {
+          socket.data.userId = userId;
+          socket.data.role = normalizeUserRole(user.role);
         }
       } catch {
         // Keep socket connected with PUBLIC role when token is invalid or expired
@@ -179,22 +158,37 @@ export function hasConnectedRoleSockets(role) {
   return Boolean(room && room.size > 0);
 }
 
+const lastAutoInvalidateByBucket = new Map();
+
 function autoInvalidateForSocketEvent(eventName) {
   const name = String(eventName || '');
   if (!name) return;
+
+  let bucket = '';
+  let keys = null;
   if (name.startsWith('order') || name.startsWith('new_order') || name.startsWith('kitchen:')) {
-    cacheInvalidate('orders:admin:*', 'orders:kitchen:*', 'tables:admin:*', 'tables:monitoring:*', 'waiter:dashboard:*').catch(() => {});
+    bucket = 'orders';
+    keys = ['orders:admin:*', 'orders:kitchen:*', 'tables:admin:*', 'tables:monitoring:*', 'waiter:dashboard:*'];
   } else if (name.startsWith('table:') || name.startsWith('waiter:')) {
     const includeAuth = name === 'table:updated' || name === 'waiter:table:closed' || name === 'waiter:assignment:changed';
-    cacheInvalidate(
+    bucket = includeAuth ? 'tables-auth' : 'tables';
+    keys = [
       'tables:admin:*',
       'tables:monitoring:*',
       'waiter:dashboard:*',
-      ...(includeAuth ? ['waiter:authorized:*'] : [])
-    ).catch(() => {});
+      ...(includeAuth ? ['waiter:authorized:*'] : []),
+    ];
   } else if (name.startsWith('notification:')) {
-    cacheInvalidate('notifications:*', 'waiter:dashboard:*').catch(() => {});
+    bucket = 'notifications';
+    keys = ['notifications:*', 'waiter:dashboard:*'];
   }
+  if (!keys) return;
+
+  const now = Date.now();
+  const prev = lastAutoInvalidateByBucket.get(bucket) || 0;
+  if (now - prev < 150) return;
+  lastAutoInvalidateByBucket.set(bucket, now);
+  cacheInvalidate(...keys).catch(() => {});
 }
 
 export function emitRealtimeEvent(eventName, payload = {}) {
@@ -212,15 +206,19 @@ export function emitRoleEvent(roles, eventName, payload = {}) {
   autoInvalidateForSocketEvent(eventName);
   if (!ioInstance) return;
   const targetRoles = Array.isArray(roles) ? roles : [roles];
+  const rooms = Array.from(new Set(targetRoles.map((r) => `role:${normalizeUserRole(r)}`)));
+  if (rooms.length === 0) return;
   const nowIso = new Date().toISOString();
   const enriched = {
     ...payload,
     emittedAt: nowIso,
     serverNow: nowIso,
   };
-  for (const role of targetRoles) {
-    ioInstance.to(`role:${normalizeUserRole(role)}`).emit(eventName, enriched);
+  let target = ioInstance;
+  for (const room of rooms) {
+    target = target.to(room);
   }
+  target.emit(eventName, enriched);
 }
 
 export function emitOrderRoomEvent(orderOrIdentifiers, eventName, payload = {}) {

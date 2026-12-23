@@ -1,11 +1,13 @@
 package com.althaffoodcourt.chef.data
 
+import androidx.compose.runtime.Immutable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
+@Immutable
 data class ChefUser(
     val id: String,
     val adminId: String,
@@ -18,6 +20,7 @@ data class ChefUser(
  * Holds ONLY dish name, quantity, preparation status, and timestamps.
  * Never stores prices, totals, tax, discounts, or internal product codes.
  */
+@Immutable
 data class KitchenItem(
     val itemId: String,
     val itemIndex: Int,
@@ -36,6 +39,7 @@ data class KitchenItem(
  * Holds ONLY order code, waiter identity, items, and server timestamps.
  * Never stores table numbers, customer info, totals, or payment details.
  */
+@Immutable
 data class KitchenOrder(
     val id: String,
     val orderCode: String,
@@ -54,6 +58,7 @@ data class KitchenOrder(
     val createdAt: String?,
 )
 
+@Immutable
 data class ServerHealthInfo(
     val ok: Boolean,
     val dbConnected: Boolean,

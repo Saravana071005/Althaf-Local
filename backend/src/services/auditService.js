@@ -35,6 +35,12 @@ export async function recordAuditLog(
   }
 }
 
+export function recordAuditLogAsync(entry) {
+  setImmediate(() => {
+    recordAuditLog(entry, null).catch(() => {});
+  });
+}
+
 export async function listRecentAuditLogs(limit = 50) {
   const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
   const rows = await AuditLog.find()

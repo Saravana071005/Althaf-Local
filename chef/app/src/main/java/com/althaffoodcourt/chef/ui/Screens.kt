@@ -62,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -723,13 +724,16 @@ private fun KitchenOrderCard(
             effectiveServerNowMs = System.currentTimeMillis() + serverClockOffsetMs,
         )
     }
-    val isOver8Min = remember(kitchenStartIso, allItemsDone, order.readyAt, serverClockOffsetMs) {
-        val ms = ServerTimeUtils.elapsedBetween(
-            startIso = kitchenStartIso,
-            endIso = if (allItemsDone) order.readyAt else null,
-            effectiveServerNowMs = System.currentTimeMillis() + serverClockOffsetMs,
-        )
-        (ms ?: 0L) >= 8 * 60 * 1000L && !allItemsDone
+    val tickState = tickerFlow.collectAsState()
+    val isOver8Min by remember(kitchenStartIso, allItemsDone, order.readyAt, serverClockOffsetMs) {
+        derivedStateOf {
+            val ms = ServerTimeUtils.elapsedBetween(
+                startIso = kitchenStartIso,
+                endIso = if (allItemsDone) order.readyAt else null,
+                effectiveServerNowMs = tickState.value + serverClockOffsetMs,
+            )
+            (ms ?: 0L) >= 8 * 60 * 1000L && !allItemsDone
+        }
     }
 
     val waiterLabel = buildString {
@@ -809,46 +813,14 @@ private fun KitchenOrderCard(
                     }
                 }
 
-                // Live Server Kitchen Prep Timer (isolated recomposition via tickerFlow)
-                val tickMs by tickerFlow.collectAsState()
-                val liveNowMs = tickMs + serverClockOffsetMs
-                val kitchenElapsedMs = ServerTimeUtils.elapsedBetween(
-                    startIso = kitchenStartIso,
-                    endIso = if (allItemsDone) order.readyAt else null,
-                    effectiveServerNowMs = liveNowMs,
+                // Live Server Kitchen Prep Timer (isolated recomposition via IsolatedKitchenTimerBadge)
+                IsolatedKitchenTimerBadge(
+                    kitchenStartIso = kitchenStartIso,
+                    readyAtIso = order.readyAt,
+                    allItemsDone = allItemsDone,
+                    tickerFlow = tickerFlow,
+                    serverClockOffsetMs = serverClockOffsetMs,
                 )
-                val timerOver8Min = (kitchenElapsedMs ?: 0L) >= 8 * 60 * 1000L && !allItemsDone
-                Surface(
-                    color = if (timerOver8Min) AlthafColors.Crimson else AlthafColors.NavySecondary,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Schedule,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Column {
-                            Text(
-                                text = ServerTimeUtils.formatDurationMs(kitchenElapsedMs),
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                            Text(
-                                text = if (allItemsDone) "Total Prep" else "Kitchen Time",
-                                color = AlthafColors.Silver,
-                                fontSize = 9.sp,
-                            )
-                        }
-                    }
-                }
             }
 
             // Server Timestamp Progression Strip (A/B Sync Metadata)
@@ -956,35 +928,16 @@ private fun KitchenDishRow(
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val tickMs by tickerFlow.collectAsState()
-                    val effectiveNowMs = tickMs + serverClockOffsetMs
-                    val itemElapsedMs = ServerTimeUtils.elapsedBetween(
-                        startIso = kitchenStartIso,
-                        endIso = item.kitchenReadyAt,
-                        effectiveServerNowMs = effectiveNowMs,
-                    )
-                    val prepElapsedMs = if (isPreparing && item.preparingAt != null) {
-                        ServerTimeUtils.elapsedBetween(item.preparingAt, null, effectiveNowMs)
-                    } else null
-                    Text(
-                        text = when {
-                            isReady || isServed ->
-                                "Prep: ${ServerTimeUtils.formatDurationMs(itemElapsedMs)} • Ready ${ServerTimeUtils.formatClock(item.kitchenReadyAt)}"
-                            isPreparing ->
-                                "Preparing: ${ServerTimeUtils.formatDurationMs(prepElapsedMs ?: itemElapsedMs)} • Total ${ServerTimeUtils.formatDurationMs(itemElapsedMs)}"
-                            else ->
-                                "Confirmed • Queue Timer: ${ServerTimeUtils.formatDurationMs(itemElapsedMs)}"
-                        },
-                        fontSize = 11.sp,
-                        color = when {
-                            isReady -> AlthafColors.Emerald
-                            isPreparing -> AlthafColors.Amber
-                            else -> AlthafColors.TextSecondary
-                        },
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+                IsolatedKitchenDishStatusText(
+                    item = item,
+                    kitchenStartIso = kitchenStartIso,
+                    isReady = isReady,
+                    isServed = isServed,
+                    isCancelled = isCancelled,
+                    isPreparing = isPreparing,
+                    tickerFlow = tickerFlow,
+                    serverClockOffsetMs = serverClockOffsetMs,
+                )
             }
 
             Spacer(modifier = Modifier.width(10.dp))
@@ -1079,5 +1032,106 @@ private fun KitchenDishRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun IsolatedKitchenTimerBadge(
+    kitchenStartIso: String?,
+    readyAtIso: String?,
+    allItemsDone: Boolean,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
+) {
+    val liveNowMs = if (!allItemsDone) {
+        val tickMs by tickerFlow.collectAsState()
+        tickMs + serverClockOffsetMs
+    } else {
+        System.currentTimeMillis() + serverClockOffsetMs
+    }
+    val kitchenElapsedMs = ServerTimeUtils.elapsedBetween(
+        startIso = kitchenStartIso,
+        endIso = if (allItemsDone) readyAtIso else null,
+        effectiveServerNowMs = liveNowMs,
+    )
+    val timerOver8Min = (kitchenElapsedMs ?: 0L) >= 8 * 60 * 1000L && !allItemsDone
+    Surface(
+        color = if (timerOver8Min) AlthafColors.Crimson else AlthafColors.NavySecondary,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Schedule,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Column {
+                Text(
+                    text = ServerTimeUtils.formatDurationMs(kitchenElapsedMs),
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    text = if (allItemsDone) "Total Prep" else "Kitchen Time",
+                    color = AlthafColors.Silver,
+                    fontSize = 9.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IsolatedKitchenDishStatusText(
+    item: KitchenItem,
+    kitchenStartIso: String?,
+    isReady: Boolean,
+    isServed: Boolean,
+    isCancelled: Boolean,
+    isPreparing: Boolean,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
+) {
+    val isLive = !isReady && !isServed && !isCancelled
+    val effectiveNowMs = if (isLive) {
+        val tickMs by tickerFlow.collectAsState()
+        tickMs + serverClockOffsetMs
+    } else {
+        System.currentTimeMillis() + serverClockOffsetMs
+    }
+    val itemElapsedMs = ServerTimeUtils.elapsedBetween(
+        startIso = kitchenStartIso,
+        endIso = item.kitchenReadyAt,
+        effectiveServerNowMs = effectiveNowMs,
+    )
+    val prepElapsedMs = if (isPreparing && item.preparingAt != null) {
+        ServerTimeUtils.elapsedBetween(item.preparingAt, null, effectiveNowMs)
+    } else null
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = when {
+                isReady || isServed ->
+                    "Prep: ${ServerTimeUtils.formatDurationMs(itemElapsedMs)} • Ready ${ServerTimeUtils.formatClock(item.kitchenReadyAt)}"
+                isPreparing ->
+                    "Preparing: ${ServerTimeUtils.formatDurationMs(prepElapsedMs ?: itemElapsedMs)} • Total ${ServerTimeUtils.formatDurationMs(itemElapsedMs)}"
+                else ->
+                    "Confirmed • Queue Timer: ${ServerTimeUtils.formatDurationMs(itemElapsedMs)}"
+            },
+            fontSize = 11.sp,
+            color = when {
+                isReady -> AlthafColors.Emerald
+                isPreparing -> AlthafColors.Amber
+                else -> AlthafColors.TextSecondary
+            },
+            fontWeight = FontWeight.Medium,
+        )
     }
 }

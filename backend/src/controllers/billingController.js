@@ -6,6 +6,7 @@ import {
 } from '../constants/orderStatus.js';
 import { PAYMENT_METHODS, PAYMENT_STATUS } from '../constants/payment.js';
 import { withMongoTransaction } from '../config/db.js';
+import { measureDbCall } from '../middleware/perfMiddleware.js';
 import { Order } from '../models/Order.js';
 import { TableSession } from '../models/TableSession.js';
 import { TABLE_SESSION_STATUS } from '../constants/tables.js';
@@ -28,37 +29,34 @@ import {
 } from './orderController.js';
 
 export const getBilling = asyncHandler(async (req, res) => {
-  const rawOrders = await Order.find().sort({ createdAt: -1, _id: -1 }).lean();
+  const safeLimit = Math.min(500, Math.max(25, Number(req.query?.limit) || 250));
+  const rawOrders = await measureDbCall(() =>
+    Order.find()
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(safeLimit)
+      .lean()
+  );
   const orders = rawOrders.map(sanitizeOrderForResponse);
 
-  const nonCancelled = orders.filter(
-    (o) => ![ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED].includes(o.orderStatus)
-  );
-  const pendingCashTotal = roundCurrency(
-    nonCancelled
-      .filter(
-        (o) =>
-          o.paymentStatus === PAYMENT_STATUS.PENDING &&
-          o.paymentMethod === PAYMENT_METHODS.CASH
-      )
-      .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0)
-  );
+  let pendingCashTotal = 0;
+  let pendingUpiTotal = 0;
+  let paidTotal = 0;
 
-  const pendingUpiTotal = roundCurrency(
-    nonCancelled
-      .filter(
-        (o) =>
-          o.paymentStatus === PAYMENT_STATUS.PENDING &&
-          o.paymentMethod === PAYMENT_METHODS.UPI
-      )
-      .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0)
-  );
-
-  const paidTotal = roundCurrency(
-    nonCancelled
-      .filter((o) => o.paymentStatus === PAYMENT_STATUS.PAID)
-      .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0)
-  );
+  for (const o of orders) {
+    if (o.orderStatus === ORDER_STATUS.CANCELLED || o.orderStatus === ORDER_STATUS.REJECTED) {
+      continue;
+    }
+    const amt = Number(o.totalAmount || 0);
+    if (o.paymentStatus === PAYMENT_STATUS.PAID) {
+      paidTotal += amt;
+    } else if (o.paymentStatus === PAYMENT_STATUS.PENDING) {
+      if (o.paymentMethod === PAYMENT_METHODS.CASH) pendingCashTotal += amt;
+      else if (o.paymentMethod === PAYMENT_METHODS.UPI) pendingUpiTotal += amt;
+    }
+  }
+  pendingCashTotal = roundCurrency(pendingCashTotal);
+  pendingUpiTotal = roundCurrency(pendingUpiTotal);
+  paidTotal = roundCurrency(paidTotal);
 
   return sendSuccess(res, {
     orders,

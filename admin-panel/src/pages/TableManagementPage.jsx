@@ -13,6 +13,7 @@ import {
   Edit3,
   Trash2,
 } from 'lucide-react';
+import { LiveHmsTimer } from '../components/LiveTimers';
 import {
   TABLE_ENGAGEMENT_LABELS,
   TABLE_ENGAGEMENT_STATUS,
@@ -38,14 +39,6 @@ function formatElapsedHMS(isoDate, nowMs) {
 }
 
 function LiveSessionTimer({ startedAt }) {
-  const [tickMs, setTickMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!startedAt) return undefined;
-    setTickMs(Date.now());
-    const id = window.setInterval(() => setTickMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [startedAt]);
-
   if (!startedAt) return null;
   return (
     <span
@@ -58,7 +51,7 @@ function LiveSessionTimer({ startedAt }) {
         color: 'var(--brand-navy)',
       }}
     >
-      <Clock size={12} /> {formatElapsedHMS(startedAt, tickMs)}
+      <Clock size={12} /> <LiveHmsTimer since={startedAt} />
     </span>
   );
 }
@@ -193,8 +186,10 @@ export default function TableManagementPage() {
   };
 
   useEffect(() => {
-    loadTableMonitoring().catch(() => {});
-  }, [loadTableMonitoring]);
+    if (!tableMonitoring?.tables?.length) {
+      loadTableMonitoring().catch(() => {});
+    }
+  }, [loadTableMonitoring, tableMonitoring]);
 
   const monitoringList = tableMonitoring?.tables?.length ? tableMonitoring.tables : tables;
   const activeWaiters = (tableMonitoring?.waiters || []).filter((w) => w.isActive !== false);
@@ -204,6 +199,7 @@ export default function TableManagementPage() {
     tables.find((t) => t.tableNumber === selectedNum) || selectedMonitored || null;
 
   useEffect(() => {
+    if (!selectedNum) return;
     if (selectedMonitored?.assignedWaiter?._id) {
       setSelectedWaiterId(String(selectedMonitored.assignedWaiter._id));
     } else {
@@ -211,10 +207,10 @@ export default function TableManagementPage() {
     }
     if (selectedMonitored) {
       setSeatCountDraft(Number(selectedMonitored.seatCount || selectedMonitored.capacity || 4));
-      setNewBgSeats([]);
-      setNewBgName('');
     }
-  }, [selectedMonitored]);
+    setNewBgSeats([]);
+    setNewBgName('');
+  }, [selectedNum]);
 
   const engagementBadgeCls = (status) => {
     if (status === TABLE_ENGAGEMENT_STATUS.AVAILABLE) return 'badge-available';

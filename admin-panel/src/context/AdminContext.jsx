@@ -158,6 +158,7 @@ export function AdminProvider({ children }) {
   const ordersPollInFlightRef = useRef(false);
   const orderMutationEpochRef = useRef(0);
   const lastFullSyncAtRef = useRef(0);
+  const refreshAllInFlightRef = useRef(null);
   const recentOrderEventsRef = useRef(new Map());
 
   const dismissToast = useCallback((id) => {
@@ -183,109 +184,119 @@ export function AdminProvider({ children }) {
 
   const refreshAllData = useCallback(async ({ notify = false } = {}) => {
     if (!getAuthToken() || !user) return false;
+    if (refreshAllInFlightRef.current && !notify) {
+      return refreshAllInFlightRef.current;
+    }
     const role = normalizeUserRole(user.role);
     setLoadingData(true);
     setApiError('');
 
-    try {
-      if (role === 'CHEF') {
-        const [kitchenOrds, hlth] = await Promise.all([
-          apiRequest('/api/orders/kitchen'),
+    const runSync = async () => {
+      try {
+        if (role === 'CHEF') {
+          const [kitchenOrds, hlth] = await Promise.all([
+            apiRequest('/api/orders/kitchen'),
+            apiRequest('/api/health'),
+          ]);
+          const normalized = kitchenOrds
+            .map(normalizeIncomingOrder)
+            .filter((o) => CHEF_VISIBLE_STATUSES.includes(o.orderStatus));
+          setOrders(normalized);
+          setHealth(hlth);
+          if (notify) {
+            showToast('Kitchen orders synced with MongoDB Atlas.', 'success');
+          }
+          return true;
+        }
+
+        const [
+          prods,
+          cats,
+          ords,
+          tbls,
+          monitoringData,
+          sett,
+          hlth,
+          notifData,
+        ] = await Promise.all([
+          apiRequest('/api/products?includeHidden=true'),
+          apiRequest('/api/categories'),
+          apiRequest('/api/orders'),
+          apiRequest('/api/tables'),
+          apiRequest('/api/tables/monitoring').catch(() => null),
+          apiRequest('/api/settings'),
           apiRequest('/api/health'),
+          apiRequest('/api/notifications').catch(() => null),
         ]);
-        const normalized = kitchenOrds
-          .map(normalizeIncomingOrder)
-          .filter((o) => CHEF_VISIBLE_STATUSES.includes(o.orderStatus));
-        setOrders(normalized);
+        setProducts(prods);
+        setCategories(cats);
+        setOrders((prev) => mergeOrdersSnapshot(prev, ords));
+        setTables(tbls);
+        if (monitoringData) setTableMonitoring(monitoringData);
+        if (Array.isArray(notifData?.notifications)) {
+          setNotifications(notifData.notifications);
+        }
+        setSettings(sett);
         setHealth(hlth);
+        lastFullSyncAtRef.current = Date.now();
+        setLastSyncedAt(new Date().toISOString());
+        setLoadingData(false);
+
+        // Load secondary management datasets asynchronously without delaying live order / menu paint
+        Promise.all([
+          apiRequest('/api/customers').catch(() => null),
+          apiRequest('/api/coupons').catch(() => null),
+          apiRequest('/api/auth/chefs').catch(() => null),
+          apiRequest('/api/auth/waiters').catch(() => null),
+        ]).then(([custData, coupData, chefsList, waitersList]) => {
+          if (Array.isArray(chefsList)) setChefAccounts(chefsList);
+          if (Array.isArray(waitersList)) setWaiterAccounts(waitersList);
+          if (custData) {
+            setCustomers(custData.customers || []);
+            setCustomerSummary(
+              custData.summary || {
+                totalCustomers: 0,
+                totalOrders: 0,
+                totalRevenue: 0,
+                repeatCustomers: 0,
+              }
+            );
+          }
+          if (coupData) {
+            setCoupons(coupData.coupons || []);
+            setCouponSummary(
+              coupData.summary || {
+                totalCoupons: 0,
+                activeCoupons: 0,
+                expiredCoupons: 0,
+                inactiveCoupons: 0,
+                totalUsage: 0,
+                totalDiscountGiven: 0,
+              }
+            );
+          }
+        });
+
         if (notify) {
-          showToast('Kitchen orders synced with MongoDB Atlas.', 'success');
+          showToast('Synced orders, menu & staff accounts from MongoDB Atlas.', 'success');
         }
         return true;
-      }
-
-      const [
-        prods,
-        cats,
-        ords,
-        tbls,
-        monitoringData,
-        sett,
-        hlth,
-        notifData,
-      ] = await Promise.all([
-        apiRequest('/api/products?includeHidden=true'),
-        apiRequest('/api/categories'),
-        apiRequest('/api/orders'),
-        apiRequest('/api/tables'),
-        apiRequest('/api/tables/monitoring').catch(() => null),
-        apiRequest('/api/settings'),
-        apiRequest('/api/health'),
-        apiRequest('/api/notifications').catch(() => null),
-      ]);
-      setProducts(prods);
-      setCategories(cats);
-      setOrders((prev) => mergeOrdersSnapshot(prev, ords));
-      setTables(tbls);
-      if (monitoringData) setTableMonitoring(monitoringData);
-      if (Array.isArray(notifData?.notifications)) {
-        setNotifications(notifData.notifications);
-      }
-      setSettings(sett);
-      setHealth(hlth);
-      lastFullSyncAtRef.current = Date.now();
-      setLastSyncedAt(new Date().toISOString());
-      setLoadingData(false);
-
-      // Load secondary management datasets asynchronously without delaying live order / menu paint
-      Promise.all([
-        apiRequest('/api/customers').catch(() => null),
-        apiRequest('/api/coupons').catch(() => null),
-        apiRequest('/api/auth/chefs').catch(() => null),
-        apiRequest('/api/auth/waiters').catch(() => null),
-      ]).then(([custData, coupData, chefsList, waitersList]) => {
-        if (Array.isArray(chefsList)) setChefAccounts(chefsList);
-        if (Array.isArray(waitersList)) setWaiterAccounts(waitersList);
-        if (custData) {
-          setCustomers(custData.customers || []);
-          setCustomerSummary(
-            custData.summary || {
-              totalCustomers: 0,
-              totalOrders: 0,
-              totalRevenue: 0,
-              repeatCustomers: 0,
-            }
-          );
+      } catch (err) {
+        const msg = err.message || 'Unable to sync data from shared MongoDB Atlas backend.';
+        setApiError(msg);
+        if (notify) {
+          showToast(`Sync failed: ${msg}`, 'error');
         }
-        if (coupData) {
-          setCoupons(coupData.coupons || []);
-          setCouponSummary(
-            coupData.summary || {
-              totalCoupons: 0,
-              activeCoupons: 0,
-              expiredCoupons: 0,
-              inactiveCoupons: 0,
-              totalUsage: 0,
-              totalDiscountGiven: 0,
-            }
-          );
-        }
-      });
+        return false;
+      } finally {
+        refreshAllInFlightRef.current = null;
+        setLoadingData(false);
+      }
+    };
 
-      if (notify) {
-        showToast('Synced orders, menu & staff accounts from MongoDB Atlas.', 'success');
-      }
-      return true;
-    } catch (err) {
-      const msg = err.message || 'Unable to sync data from shared MongoDB Atlas backend.';
-      setApiError(msg);
-      if (notify) {
-        showToast(`Sync failed: ${msg}`, 'error');
-      }
-      return false;
-    } finally {
-      setLoadingData(false);
-    }
+    const promise = runSync();
+    refreshAllInFlightRef.current = promise;
+    return promise;
   }, [user, showToast]);
 
   const switchBackendUrl = useCallback(
@@ -1323,6 +1334,16 @@ export function AdminProvider({ children }) {
   const loadTableMonitoring = useCallback(async () => {
     const data = await apiRequest('/api/tables/monitoring');
     setTableMonitoring(data);
+    if (Array.isArray(data?.tables)) {
+      setTables((prev) => {
+        if (!prev.length) return data.tables;
+        const byNum = new Map(data.tables.map((t) => [Number(t.tableNumber), t]));
+        return prev.map((t) => {
+          const upd = byNum.get(Number(t.tableNumber));
+          return upd ? { ...t, ...upd } : t;
+        });
+      });
+    }
     return data;
   }, []);
 
@@ -1332,10 +1353,7 @@ export function AdminProvider({ children }) {
         method: 'POST',
         body: JSON.stringify({ waiterUserId, action, notes }),
       });
-      await Promise.all([
-        apiRequest('/api/tables').then(setTables).catch(() => {}),
-        loadTableMonitoring().catch(() => {}),
-      ]);
+      await loadTableMonitoring().catch(() => {});
       showToast(
         data.released
           ? `Released waiter assignment on Table 0${tableNumber}.`
@@ -1365,8 +1383,9 @@ export function AdminProvider({ children }) {
         body: JSON.stringify({ collectPayment, paymentMethod }),
       });
       await Promise.all([
-        apiRequest('/api/tables').then(setTables).catch(() => {}),
-        apiRequest('/api/orders').then((o) => setOrders(Array.isArray(o) ? o : [])).catch(() => {}),
+        apiRequest('/api/orders')
+          .then((o) => setOrders((prev) => mergeOrdersSnapshot(prev, Array.isArray(o) ? o : [])))
+          .catch(() => {}),
         loadTableMonitoring().catch(() => {}),
       ]);
       showToast(`Table 0${tableNumber} closed cleanly and is now Available.`, 'success');
@@ -1382,8 +1401,9 @@ export function AdminProvider({ children }) {
         body: JSON.stringify({ paymentMethod }),
       });
       await Promise.all([
-        apiRequest('/api/tables').then(setTables).catch(() => {}),
-        apiRequest('/api/orders').then((o) => setOrders(Array.isArray(o) ? o : [])).catch(() => {}),
+        apiRequest('/api/orders')
+          .then((o) => setOrders((prev) => mergeOrdersSnapshot(prev, Array.isArray(o) ? o : [])))
+          .catch(() => {}),
         loadTableMonitoring().catch(() => {}),
         apiRequest('/api/notifications?status=ACTIVE')
           .then((n) => setNotifications(Array.isArray(n?.notifications) ? n.notifications : []))
@@ -1420,10 +1440,7 @@ export function AdminProvider({ children }) {
         method: 'PATCH',
         body: JSON.stringify({ seatCount }),
       });
-      await Promise.all([
-        apiRequest('/api/tables').then(setTables).catch(() => {}),
-        loadTableMonitoring().catch(() => {}),
-      ]);
+      await loadTableMonitoring().catch(() => {});
       showToast(`Table 0${tableNumber} updated to ${data.seatCount} seats.`, 'success');
       return data;
     },
@@ -1436,10 +1453,7 @@ export function AdminProvider({ children }) {
         method: 'POST',
         body: JSON.stringify({ seatIds, groupName }),
       });
-      await Promise.all([
-        apiRequest('/api/tables').then(setTables).catch(() => {}),
-        loadTableMonitoring().catch(() => {}),
-      ]);
+      await loadTableMonitoring().catch(() => {});
       showToast(`Created ${data?.billGroup?.groupName || 'Bill Group'} on Table 0${tableNumber}.`, 'success');
       return data;
     },
@@ -1472,8 +1486,9 @@ export function AdminProvider({ children }) {
         }
       );
       await Promise.all([
-        apiRequest('/api/tables').then(setTables).catch(() => {}),
-        apiRequest('/api/orders').then((o) => setOrders(Array.isArray(o) ? o : [])).catch(() => {}),
+        apiRequest('/api/orders')
+          .then((o) => setOrders((prev) => mergeOrdersSnapshot(prev, Array.isArray(o) ? o : [])))
+          .catch(() => {}),
         loadTableMonitoring().catch(() => {}),
         apiRequest('/api/notifications?status=ACTIVE')
           .then((n) => setNotifications(Array.isArray(n?.notifications) ? n.notifications : []))
@@ -1513,10 +1528,7 @@ export function AdminProvider({ children }) {
         method: 'PUT',
         body: JSON.stringify(payload),
       });
-      await Promise.all([
-        apiRequest('/api/tables').then(setTables).catch(() => {}),
-        loadTableMonitoring().catch(() => {}),
-      ]);
+      await loadTableMonitoring().catch(() => {});
       showToast(`Table ${data.tableNumber} updated.`, 'success');
       return data;
     },
@@ -1544,17 +1556,19 @@ export function AdminProvider({ children }) {
         method: 'POST',
         body: JSON.stringify({ confirmReset: true, confirmationText }),
       });
-      await Promise.all([
-        refreshAllData().catch(() => {}),
-        loadTableMonitoring().catch(() => {}),
-      ]);
+      await refreshAllData().catch(() => {});
       showToast(
         `Fresh business reset complete. Backup saved: ${data?.backup?.fileName || 'verified'}.`,
         'success'
       );
       return data;
     },
-    [loadTableMonitoring, refreshAllData, showToast]
+    [refreshAllData, showToast]
+  );
+
+  const activeNotifications = useMemo(
+    () => notifications.filter((n) => n.status === 'ACTIVE'),
+    [notifications]
   );
 
   const value = useMemo(
@@ -1582,7 +1596,7 @@ export function AdminProvider({ children }) {
       coupons,
       couponSummary,
       notifications,
-      activeNotifications: notifications.filter((n) => n.status === 'ACTIVE'),
+      activeNotifications,
       toasts,
       dismissToast,
       showToast,
@@ -1671,6 +1685,7 @@ export function AdminProvider({ children }) {
       coupons,
       couponSummary,
       notifications,
+      activeNotifications,
       toasts,
       dismissToast,
       showToast,

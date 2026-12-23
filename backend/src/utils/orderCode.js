@@ -1,17 +1,18 @@
 import { Order } from '../models/Order.js';
 
 export async function generateUniqueOrderCode(session = null) {
-  // Prefer short 4-digit codes; widen to 5 and then 6 digits only when the shorter
-  // space is crowded (codes are unique across all historical orders).
-  for (const digits of [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6]) {
+  // Batch 6 candidate codes in 1 query instead of up to 30 sequential round-trips
+  for (const digits of [4, 5, 6]) {
     const min = 10 ** (digits - 1);
-    const num = Math.floor(min + Math.random() * (9 * min));
-    const code = `#${num}`;
-    const existing = await Order.findOne({ orderCode: code })
-      .select('_id')
-      .session(session)
-      .lean();
-    if (!existing) return code;
+    const candidates = Array.from(
+      new Set(Array.from({ length: 6 }, () => `#${Math.floor(min + Math.random() * (9 * min))}`))
+    );
+    let q = Order.find({ orderCode: { $in: candidates } }).select('orderCode');
+    if (session) q = q.session(session);
+    const used = await q.lean();
+    const usedSet = new Set(used.map((d) => d.orderCode));
+    const free = candidates.find((c) => !usedSet.has(c));
+    if (free) return free;
   }
   return `#${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}`;
 }

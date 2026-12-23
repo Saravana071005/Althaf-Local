@@ -58,7 +58,7 @@ export async function getCachedRestaurantSettings() {
   const doc = await measureDbCall(() =>
     Setting.findOne({ key: 'restaurant' })
       .select(
-        '_id key restaurantName tagline address phone openingHours serviceRadiusKm upiId upiMerchantName upiQrImageUrl upiQrPublicId orderingAppUrl availabilityAppUrl waiterAppUrl timezone servingDelayThresholdMinutes tableReleasePasswordUpdatedAt tableReleasePasswordUpdatedBy createdAt updatedAt'
+        '_id key restaurantName tagline address phone openingHours serviceRadiusKm upiId upiMerchantName upiQrImageUrl upiQrPublicId orderingAppUrl availabilityAppUrl waiterAppUrl timezone servingDelayThresholdMinutes disableSampleSeed lastFreshResetAt tableReleasePasswordUpdatedAt tableReleasePasswordUpdatedBy createdAt updatedAt'
       )
       .lean()
   );
@@ -80,9 +80,11 @@ export async function getCachedRestaurantSettings() {
       waiterAppUrl: '',
       timezone: 'Asia/Kolkata',
       servingDelayThresholdMinutes: 8,
+      disableSampleSeed: false,
+      lastFreshResetAt: null,
     };
   }
-  await cacheSetJson(CACHE_KEYS.RESTAURANT_SETTINGS, doc, 90);
+  await cacheSetJson(CACHE_KEYS.RESTAURANT_SETTINGS, doc, 90, { l1TtlMs: 30000 });
   return doc;
 }
 

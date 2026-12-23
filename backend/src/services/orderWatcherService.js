@@ -61,13 +61,12 @@ export function startOrderChangeStream() {
       const doc = change?.fullDocument;
       if (!doc || !doc._id) return;
 
-      invalidateOperationalCaches().catch(() => {});
-
       const orderId = String(doc._id);
       if (change.operationType === 'insert') {
         if (wasRecentlyEmittedLocally(orderId, 'created')) {
           return;
         }
+        invalidateOperationalCaches().catch(() => {});
         const sanitizedAdmin = sanitizeOrderForResponse(doc);
         if (!sanitizedAdmin) return;
         emitRoleEvent(['ADMIN'], 'new_order', { order: sanitizedAdmin });
@@ -92,6 +91,7 @@ export function startOrderChangeStream() {
         ) {
           return;
         }
+        invalidateOperationalCaches().catch(() => {});
 
         if (
           (doc.orderStatus === ORDER_STATUS.ACCEPTED || doc.orderStatus === ORDER_STATUS.REJECTED) &&

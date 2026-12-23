@@ -2,7 +2,7 @@ import { ensureDatabaseReady, getDatabaseHealth } from '../config/db.js';
 import { env, isCloudinaryConfigured, isJwtSecretConfigured } from '../config/env.js';
 import { getRedisHealth } from '../config/redis.js';
 import { getPerfSnapshot } from '../middleware/perfMiddleware.js';
-import { Setting } from '../models/Setting.js';
+import { getCachedRestaurantSettings } from '../services/catalogCacheService.js';
 import { seedInitialDatabase } from '../services/seedService.js';
 
 export async function getHealth(req, res) {
@@ -16,10 +16,7 @@ export async function getHealth(req, res) {
   const [redis, settingSummary] = await Promise.all([
     getRedisHealth(),
     db.connected
-      ? Setting.findOne({ key: 'restaurant' })
-          .select('disableSampleSeed lastFreshResetAt')
-          .lean()
-          .catch(() => null)
+      ? getCachedRestaurantSettings().catch(() => null)
       : Promise.resolve(null),
   ]);
   const statusCode = db.connected ? 200 : 503;

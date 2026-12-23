@@ -148,7 +148,9 @@ const billGroupSchema = new mongoose.Schema(
 );
 
 billGroupSchema.index({ sessionId: 1, groupCode: 1 }, { unique: true });
-billGroupSchema.index({ sessionId: 1, createdAt: 1 });
+billGroupSchema.index({ sessionId: 1, createdAt: 1, _id: 1 });
+billGroupSchema.index({ sessionId: 1, status: 1 });
+billGroupSchema.index({ tableNumber: 1, status: 1 });
 billGroupSchema.index(
   { sessionId: 1, clientRequestId: 1 },
   {

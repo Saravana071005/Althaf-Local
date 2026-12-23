@@ -7,7 +7,30 @@ import { User } from '../models/User.js';
 import { sendError } from '../utils/apiResponse.js';
 import { normalizeUserRole } from '../utils/userRoles.js';
 
-const USER_AUTH_CACHE_TTL_SEC = 45;
+const USER_AUTH_CACHE_TTL_SEC = 180;
+
+export async function resolveAuthenticatedUser(userId) {
+  const cleanId = String(userId || '').trim();
+  if (!mongoose.Types.ObjectId.isValid(cleanId)) return null;
+
+  const cacheKey = `user:auth:${cleanId}`;
+  let cachedUser = await cacheGetJson(cacheKey);
+  if (!cachedUser) {
+    const user = await measureDbCall(() =>
+      User.findById(cleanId).select('_id adminId name role isActive').lean()
+    );
+    if (!user) return null;
+    cachedUser = {
+      _id: String(user._id),
+      adminId: user.adminId,
+      name: user.name,
+      role: normalizeUserRole(user.role),
+      isActive: user.isActive !== false,
+    };
+    await cacheSetJson(cacheKey, cachedUser, USER_AUTH_CACHE_TTL_SEC, { l1TtlMs: 15000 });
+  }
+  return cachedUser;
+}
 
 export async function requireAuth(req, res, next) {
   try {
@@ -23,23 +46,9 @@ export async function requireAuth(req, res, next) {
       return sendError(res, 'Invalid or expired authentication session.', 401);
     }
 
-    const cacheKey = `user:auth:${userId}`;
-    let cachedUser = await cacheGetJson(cacheKey);
+    const cachedUser = await resolveAuthenticatedUser(userId);
     if (!cachedUser) {
-      const user = await measureDbCall(() =>
-        User.findById(userId).select('_id adminId name role isActive').lean()
-      );
-      if (!user) {
-        return sendError(res, 'Authenticated account no longer exists.', 401);
-      }
-      cachedUser = {
-        _id: String(user._id),
-        adminId: user.adminId,
-        name: user.name,
-        role: normalizeUserRole(user.role),
-        isActive: user.isActive !== false,
-      };
-      await cacheSetJson(cacheKey, cachedUser, USER_AUTH_CACHE_TTL_SEC);
+      return sendError(res, 'Authenticated account no longer exists.', 401);
     }
 
     if (cachedUser.isActive === false) {

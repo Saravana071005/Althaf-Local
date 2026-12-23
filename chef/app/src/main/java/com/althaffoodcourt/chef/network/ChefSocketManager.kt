@@ -4,18 +4,24 @@ import com.althaffoodcourt.chef.data.ServerTimeUtils
 import com.althaffoodcourt.chef.data.SocketConnState
 import io.socket.client.IO
 import io.socket.client.Socket
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.net.URI
 
 class ChefSocketManager(
+    private val okHttpClient: OkHttpClient,
     private val onStateChanged: (SocketConnState, String?) -> Unit,
     private val onOrderUpdated: (KitchenOrderUiBundle, Long?) -> Unit,
     private val onOrderRemoved: (String) -> Unit,
 ) {
+    @Volatile
     private var socket: Socket? = null
+    @Volatile
     private var activeUrl: String = ""
+    @Volatile
     private var activeToken: String = ""
 
+    @Synchronized
     fun connect(baseUrl: String, token: String) {
         if (baseUrl == activeUrl && token == activeToken && socket?.connected() == true) {
             return
@@ -27,12 +33,14 @@ class ChefSocketManager(
         try {
             onStateChanged(SocketConnState.CONNECTING, null)
             val opts = IO.Options().apply {
-                forceNew = false
+                forceNew = true
                 reconnection = true
                 reconnectionAttempts = Int.MAX_VALUE
                 reconnectionDelay = 1000
                 reconnectionDelayMax = 5000
                 timeout = 10000
+                callFactory = okHttpClient
+                webSocketFactory = okHttpClient
                 transports = arrayOf("websocket", "polling")
                 auth = mapOf("token" to token)
                 extraHeaders = mapOf("Authorization" to listOf("Bearer $token"))

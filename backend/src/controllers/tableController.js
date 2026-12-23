@@ -14,7 +14,7 @@ import { TableAssignment } from '../models/TableAssignment.js';
 import { TableDailyAccess } from '../models/TableDailyAccess.js';
 import { TableQrToken } from '../models/TableQrToken.js';
 import { TableSession } from '../models/TableSession.js';
-import { recordAuditLog } from '../services/auditService.js';
+import { recordAuditLog, recordAuditLogAsync } from '../services/auditService.js';
 import { cacheGetJson, cacheSetJson } from '../config/redis.js';
 import { measureDbCall } from '../middleware/perfMiddleware.js';
 import { invalidateOperationalCaches } from '../services/catalogCacheService.js';
@@ -230,7 +230,8 @@ export const createTable = asyncHandler(async (req, res) => {
     qrPath: `/order?table=${parsedNum}`,
   });
 
-  await recordAuditLog({
+  await invalidateOperationalCaches();
+  recordAuditLogAsync({
     actor: req.user,
     action: 'TABLE_CREATED',
     entityType: 'TABLE',
@@ -238,8 +239,6 @@ export const createTable = asyncHandler(async (req, res) => {
     summary: `Admin "${req.user?.adminId || 'ADMIN'}" created Table ${parsedNum}${cleanName ? ` (${cleanName})` : ''} with ${parsedSeats} seats`,
     metadata: { tableNumber: parsedNum, tableName: cleanName, seatCount: parsedSeats, isActive: doc.isActive },
   });
-
-  await invalidateOperationalCaches();
   emitRealtimeEvent('table:updated', { tableNumber: parsedNum });
   emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', { tableNumber: parsedNum });
 
@@ -355,7 +354,8 @@ export const updateTable = asyncHandler(async (req, res) => {
 
   await tableDoc.save();
 
-  await recordAuditLog({
+  await invalidateOperationalCaches();
+  recordAuditLogAsync({
     actor: req.user,
     action: 'TABLE_UPDATED',
     entityType: 'TABLE',
@@ -368,8 +368,6 @@ export const updateTable = asyncHandler(async (req, res) => {
       isActive: tableDoc.isActive,
     },
   });
-
-  await invalidateOperationalCaches();
   emitRealtimeEvent('table:updated', { tableNumber: tableDoc.tableNumber });
   emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
     tableNumber: tableDoc.tableNumber,
@@ -425,7 +423,8 @@ export const deleteTable = asyncHandler(async (req, res) => {
     CustomerQrToken.deleteMany({ table: tableDoc._id }),
   ]);
 
-  await recordAuditLog({
+  await invalidateOperationalCaches();
+  recordAuditLogAsync({
     actor: req.user,
     action: 'TABLE_DELETED',
     entityType: 'TABLE',
@@ -433,8 +432,6 @@ export const deleteTable = asyncHandler(async (req, res) => {
     summary: `Admin "${req.user?.adminId || 'ADMIN'}" deleted Table ${tblNum} (historical orders preserved)`,
     metadata: { tableNumber: tblNum, tableName: tableDoc.tableName || '' },
   });
-
-  await invalidateOperationalCaches();
   emitRealtimeEvent('table:updated', { tableNumber: tblNum, deleted: true });
   emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
     tableNumber: tblNum,

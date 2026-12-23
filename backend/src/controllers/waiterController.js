@@ -16,7 +16,7 @@ import { TableSession } from '../models/TableSession.js';
 import { TABLE_SESSION_STATUS } from '../constants/tables.js';
 import { cacheGetJson, cacheSetJson } from '../config/redis.js';
 import { measureDbCall } from '../middleware/perfMiddleware.js';
-import { recordAuditLog } from '../services/auditService.js';
+import { recordAuditLog, recordAuditLogAsync } from '../services/auditService.js';
 import {
   getCachedWaiterMenu,
   invalidateOperationalCaches,
@@ -622,9 +622,10 @@ export const markWaiterOrderServed = asyncHandler(async (req, res) => {
       }
 
       const now = new Date();
-      const thresholdMinutes = await getServingDelayThresholdMinutes(session);
+      const thresholdMinutes = await getServingDelayThresholdMinutes(null);
       const resolvedAlerts = [];
       if (Array.isArray(orderDoc.items)) {
+        const delayPromises = [];
         for (let i = 0; i < orderDoc.items.length; i += 1) {
           const it = orderDoc.items[i];
           const curSt = deriveOrderItemStatus(it, orderDoc.orderStatus);
@@ -642,14 +643,19 @@ export const markWaiterOrderServed = asyncHandler(async (req, res) => {
               it.delayExceeded = true;
               it.delayDurationMs = waitMs;
             }
-            const resolved = await resolveItemDelayNotifications(
-              { orderId: orderDoc._id, itemKey: getStableOrderItemKey(it, i), servedAt: now },
-              session
+            delayPromises.push(
+              resolveItemDelayNotifications(
+                { orderId: orderDoc._id, itemKey: getStableOrderItemKey(it, i), servedAt: now },
+                null
+              )
             );
-            resolvedAlerts.push(...resolved);
           }
         }
         orderDoc.markModified('items');
+        if (delayPromises.length > 0) {
+          const batches = await Promise.all(delayPromises);
+          for (const b of batches) resolvedAlerts.push(...b);
+        }
       }
 
       orderDoc.orderStatus = ORDER_STATUS.SERVED;
@@ -667,17 +673,6 @@ export const markWaiterOrderServed = asyncHandler(async (req, res) => {
         }
       }
 
-      await recordAuditLog(
-        {
-          actor: req.user,
-          action: 'ORDER_SERVED',
-          entityType: 'ORDER',
-          entityId: String(orderDoc._id),
-          summary: `Waiter "${req.user.adminId}" marked ${orderDoc.orderCode} SERVED at Table 0${orderDoc.tableNumber}`,
-        },
-        session
-      );
-
       return {
         updatedDoc: orderDoc.toObject(),
         rawTable: orderDoc.tableNumber,
@@ -686,6 +681,14 @@ export const markWaiterOrderServed = asyncHandler(async (req, res) => {
         releasedTable: Boolean(tblRes?.releasedAssignment),
       };
     });
+
+  recordAuditLogAsync({
+    actor: req.user,
+    action: 'ORDER_SERVED',
+    entityType: 'ORDER',
+    entityId: String(updatedDoc._id),
+    summary: `Waiter "${req.user.adminId}" marked ${updatedDoc.orderCode} SERVED at Table ${updatedDoc.tableNumber}`,
+  });
 
   await invalidateOperationalCaches();
   syncOrderRealtimeEvents(updatedDoc);
@@ -696,7 +699,6 @@ export const markWaiterOrderServed = asyncHandler(async (req, res) => {
     emitNotificationRealtime(al, 'notification:created');
   }
   emitRealtimeEvent('table:updated', { tableNumber: rawTable });
-  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', { tableNumber: rawTable });
   if (updatedDoc.assignedWaiter) {
     emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:order:served', {
       order: sanitizeOrderForWaiter(updatedDoc),

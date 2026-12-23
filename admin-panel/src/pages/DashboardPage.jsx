@@ -219,6 +219,22 @@ function FoodSnapshotTooltip({ order, onClose, thresholdMinutes = 8 }) {
   );
 }
 
+function FoodCellTrigger({ order, thresholdMinutes, children }) {
+  const [hovered, setHovered] = useState(false);
+  return (
+    <div
+      className="food-cell-trigger"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      {children}
+      {hovered ? (
+        <FoodSnapshotTooltip order={order} thresholdMinutes={thresholdMinutes} />
+      ) : null}
+    </div>
+  );
+}
+
 const LIVE_STATUS_FILTERS = [
   { key: 'ALL', label: 'All Orders' },
   { key: 'PENDING', label: 'Pending Acceptance' },
@@ -259,8 +275,7 @@ export default function DashboardPage() {
   const [ordersPage, setOrdersPage] = useState(1);
   const [ordersPageSize, setOrdersPageSize] = useState(20);
 
-  // Hover & tap product snapshot popovers
-  const [hoveredOrderId, setHoveredOrderId] = useState(null);
+  // Tap product snapshot popover (hover is isolated per-row inside FoodCellTrigger)
   const [pinnedFoodOrder, setPinnedFoodOrder] = useState(null);
 
   // Action busy guard & reject confirm modal
@@ -278,55 +293,62 @@ export default function DashboardPage() {
   );
 
   const stats = useMemo(() => {
-    const totalProducts = products.length;
-    const availableProducts = products.filter(
-      (p) => p.availability === AVAILABILITY.AVAILABLE
-    ).length;
-    const limitedProducts = products.filter(
-      (p) => p.availability === AVAILABILITY.LIMITED
-    ).length;
-    const unavailableProducts = products.filter((p) =>
-      isOrderBlockedAvailability(p.availability)
-    ).length;
+    let availableProducts = 0;
+    let limitedProducts = 0;
+    let unavailableProducts = 0;
+    for (const p of products) {
+      if (p.availability === AVAILABILITY.AVAILABLE) availableProducts += 1;
+      else if (p.availability === AVAILABILITY.LIMITED) limitedProducts += 1;
+      if (isOrderBlockedAvailability(p.availability)) unavailableProducts += 1;
+    }
 
-    const awaitingAcceptanceOrders = normalizedOrders.filter((o) =>
-      [ORDER_STATUS.NEW, ORDER_STATUS.PENDING].includes(o.orderStatus)
-    ).length;
-    const activeKitchenOrders = normalizedOrders.filter((o) =>
-      CHEF_VISIBLE_STATUSES.includes(o.orderStatus)
-    ).length;
-    const pendingOrders = awaitingAcceptanceOrders + activeKitchenOrders;
-
-    const completedOrders = normalizedOrders.filter(
-      (o) => o.orderStatus === ORDER_STATUS.SERVED || o.orderStatus === ORDER_STATUS.COMPLETED
-    ).length;
-
-    const nonCancelled = normalizedOrders.filter(
-      (o) => o.orderStatus !== ORDER_STATUS.CANCELLED && o.orderStatus !== ORDER_STATUS.REJECTED
-    );
-
-    const paidOrders = nonCancelled.filter((o) => o.paymentStatus === PAYMENT_STATUS.PAID);
-    const unpaidOrders = nonCancelled.filter((o) => o.paymentStatus !== PAYMENT_STATUS.PAID);
-
+    let awaitingAcceptanceOrders = 0;
+    let activeKitchenOrders = 0;
+    let completedOrders = 0;
+    let paidOrdersCount = 0;
+    let unpaidOrdersCount = 0;
+    let paidRevenue = 0;
+    let todayPaidRevenue = 0;
+    let pendingRevenue = 0;
     const todayKey = getLocalDateKey(new Date().toISOString());
-    const paidRevenue = paidOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
-    const todayPaidRevenue = paidOrders
-      .filter((o) => getLocalDateKey(o.paidAt || o.createdAt) === todayKey)
-      .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
-    const pendingRevenue = unpaidOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+
+    for (const o of normalizedOrders) {
+      if (o.orderStatus === ORDER_STATUS.NEW || o.orderStatus === ORDER_STATUS.PENDING) {
+        awaitingAcceptanceOrders += 1;
+      } else if (CHEF_VISIBLE_STATUSES.includes(o.orderStatus)) {
+        activeKitchenOrders += 1;
+      }
+      if (o.orderStatus === ORDER_STATUS.SERVED || o.orderStatus === ORDER_STATUS.COMPLETED) {
+        completedOrders += 1;
+      }
+      if (o.orderStatus === ORDER_STATUS.CANCELLED || o.orderStatus === ORDER_STATUS.REJECTED) {
+        continue;
+      }
+      const amt = Number(o.totalAmount || 0);
+      if (o.paymentStatus === PAYMENT_STATUS.PAID) {
+        paidOrdersCount += 1;
+        paidRevenue += amt;
+        if (getLocalDateKey(o.paidAt || o.createdAt) === todayKey) {
+          todayPaidRevenue += amt;
+        }
+      } else {
+        unpaidOrdersCount += 1;
+        pendingRevenue += amt;
+      }
+    }
 
     return {
-      totalProducts,
+      totalProducts: products.length,
       availableProducts,
       limitedProducts,
       unavailableProducts,
       totalOrders: normalizedOrders.length,
-      pendingOrders,
+      pendingOrders: awaitingAcceptanceOrders + activeKitchenOrders,
       awaitingAcceptanceOrders,
       activeOrders: activeKitchenOrders,
       completedOrders,
-      paidOrdersCount: paidOrders.length,
-      unpaidOrdersCount: unpaidOrders.length,
+      paidOrdersCount,
+      unpaidOrdersCount,
       paidRevenue,
       todayPaidRevenue,
       pendingRevenue,
@@ -1111,7 +1133,6 @@ export default function DashboardPage() {
                       order.orderStatus === ORDER_STATUS.NEW ||
                       order.orderStatus === ORDER_STATUS.PENDING;
                     const canMarkServed = CHEF_VISIBLE_STATUSES.includes(order.orderStatus);
-                    const isHovered = hoveredOrderId === order._id;
                     const totalQty = (order.items || []).reduce(
                       (s, i) => s + Number(i.quantity || 1),
                       0
@@ -1178,10 +1199,9 @@ export default function DashboardPage() {
 
                         {/* 4. Individual Food Preparation & Serving Status Details */}
                         <td>
-                          <div
-                            className="food-cell-trigger"
-                            onMouseEnter={() => setHoveredOrderId(order._id)}
-                            onMouseLeave={() => setHoveredOrderId((cur) => (cur === order._id ? null : cur))}
+                          <FoodCellTrigger
+                            order={order}
+                            thresholdMinutes={servingThresholdMinutes}
                           >
                             <button
                               type="button"
@@ -1247,14 +1267,7 @@ export default function DashboardPage() {
                                 <Info size={12} /> {totalQty} item{totalQty === 1 ? '' : 's'} • Snapshot &amp; Prices
                               </span>
                             </button>
-
-                            {isHovered ? (
-                              <FoodSnapshotTooltip
-                                order={order}
-                                thresholdMinutes={servingThresholdMinutes}
-                              />
-                            ) : null}
-                          </div>
+                          </FoodCellTrigger>
                         </td>
 
                         {/* 5. Order Status */}

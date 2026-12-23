@@ -12,7 +12,7 @@ import {
 } from '../models/User.js';
 import { Table } from '../models/Table.js';
 import { TableAssignment } from '../models/TableAssignment.js';
-import { recordAuditLog } from '../services/auditService.js';
+import { recordAuditLog, recordAuditLogAsync } from '../services/auditService.js';
 import { emitRoleEvent } from '../services/socketService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
 import { normalizeUserRole } from '../utils/userRoles.js';
@@ -194,7 +194,7 @@ export const login = asyncHandler(async (req, res) => {
     { expiresIn: env.jwtExpiresIn }
   );
 
-  await recordAuditLog({
+  recordAuditLogAsync({
     actor: { id: String(user._id), adminId: user.adminId, role: normalizedRole },
     action: 'LOGIN',
     entityType: 'USER',
@@ -375,13 +375,15 @@ export const deleteChefAccount = asyncHandler(async (req, res) => {
 });
 
 export const listWaiterAccounts = asyncHandler(async (req, res) => {
-  const waiters = await User.find({ role: 'WAITER' })
-    .select('-passwordHash')
-    .sort({ createdAt: -1 })
-    .lean();
-  const activeAssignments = await TableAssignment.find({ status: 'ACTIVE' })
-    .select('waiter tableNumber scannedAt')
-    .lean();
+  const [waiters, activeAssignments] = await Promise.all([
+    User.find({ role: 'WAITER' })
+      .select('-passwordHash')
+      .sort({ createdAt: -1 })
+      .lean(),
+    TableAssignment.find({ status: 'ACTIVE' })
+      .select('waiter tableNumber scannedAt')
+      .lean(),
+  ]);
 
   const tablesByWaiter = new Map();
   for (const assign of activeAssignments) {

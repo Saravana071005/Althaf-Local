@@ -128,7 +128,10 @@ const notificationSchema = new mongoose.Schema(
 );
 
 notificationSchema.index({ status: 1, type: 1, createdAt: -1 });
+notificationSchema.index({ status: 1, createdAt: -1 });
 notificationSchema.index({ assignedWaiter: 1, status: 1, createdAt: -1 });
+notificationSchema.index({ order: 1, type: 1, status: 1, itemId: 1 });
+notificationSchema.index({ status: 1, tableNumber: 1, type: 1 });
 
 export const Notification =
   mongoose.models.Notification || mongoose.model('Notification', notificationSchema);

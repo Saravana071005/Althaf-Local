@@ -109,6 +109,8 @@ const tableAssignmentSchema = new mongoose.Schema(
   }
 );
 
+tableAssignmentSchema.index({ waiter: 1, status: 1 });
+
 tableAssignmentSchema.index(
   { tableNumber: 1, status: 1 },
   {

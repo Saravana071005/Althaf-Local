@@ -1,6 +1,7 @@
 package com.althaffoodcourt.waiter.network
 
 import android.util.Log
+import com.althaffoodcourt.waiter.BuildConfig
 import com.althaffoodcourt.waiter.data.MenuCategory
 import com.althaffoodcourt.waiter.data.MenuProduct
 import com.althaffoodcourt.waiter.data.ServerHealthInfo
@@ -62,7 +63,18 @@ class WaiterApiClient {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    /** Shares the warm TCP/TLS ConnectionPool & Dispatcher without imposing HTTP callTimeout on long-lived WebSockets. */
+    val socketOkHttpClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .pingInterval(15, TimeUnit.SECONDS)
+            .build()
+    }
 
     suspend fun checkHealth(baseUrl: String): ServerHealthInfo = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
@@ -508,10 +520,12 @@ class WaiterApiClient {
         val startedAt = System.nanoTime()
         try {
             client.newCall(req).execute().use { resp ->
-                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000.0
                 val rawBody = resp.body?.string().orEmpty()
-                val serverTiming = resp.header("Server-Timing") ?: "-"
-                Log.d("WaiterPerf", "${req.method} ${req.url.encodedPath} -> ${resp.code} in ${"%.1f".format(elapsedMs)}ms | server=$serverTiming")
+                if (BuildConfig.DEBUG) {
+                    val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000.0
+                    val serverTiming = resp.header("Server-Timing") ?: "-"
+                    Log.d("WaiterPerf", "${req.method} ${req.url.encodedPath} -> ${resp.code} in ${"%.1f".format(elapsedMs)}ms | server=$serverTiming")
+                }
                 val json = try {
                     JSONObject(rawBody.ifBlank { "{}" })
                 } catch (_: Exception) {

@@ -109,6 +109,7 @@ import com.althaffoodcourt.waiter.data.SocketConnState
 import com.althaffoodcourt.waiter.data.TableCardInfo
 import com.althaffoodcourt.waiter.data.TableSessionSummary
 import com.althaffoodcourt.waiter.data.WaiterOrder
+import com.althaffoodcourt.waiter.data.WaiterOrderItem
 import com.althaffoodcourt.waiter.ui.theme.AlthafColors
 
 @Composable
@@ -1505,6 +1506,7 @@ private fun WaiterOrderCard(
                 acceptedAt = order.acceptedAt,
                 rejectedAt = order.rejectedAt,
                 readyAt = order.readyAt,
+                isLive = order.orderStatus !in listOf("SERVED", "PAID", "COMPLETED", "CANCELLED", "REJECTED"),
                 tickerFlow = tickerFlow,
                 serverClockOffsetMs = serverClockOffsetMs,
             )
@@ -1514,13 +1516,6 @@ private fun WaiterOrderCard(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 order.items.forEach { item ->
                     val lockKey = "${order.id}::${item.itemId}"
-                    val tickMs by tickerFlow.collectAsState()
-                    val itemNowMs = tickMs + serverClockOffsetMs
-                    val itemReadyWaitMs = if (item.kitchenReadyAt != null) {
-                        ServerTimeUtils.elapsedBetween(item.kitchenReadyAt, item.servedAt, itemNowMs)
-                    } else null
-                    val overdue = item.itemStatus == "READY" &&
-                        (itemReadyWaitMs ?: 0L) >= delayThresholdMin * 60_000L
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1534,24 +1529,11 @@ private fun WaiterOrderCard(
                                 fontWeight = FontWeight.SemiBold,
                                 color = AlthafColors.TextPrimary,
                             )
-                            Text(
-                                text = when (item.itemStatus) {
-                                    "CONFIRMED" -> "Confirmed • Kitchen Queued"
-                                    "PREPARING" -> "Preparing in Kitchen"
-                                    "READY" -> "Ready Wait: ${ServerTimeUtils.formatDurationMs(itemReadyWaitMs)}${if (overdue) " (OVER 8M)" else ""}"
-                                    "SERVED" -> "Served at ${ServerTimeUtils.formatClock(item.servedAt)}"
-                                    "CANCELLED" -> "Cancelled"
-                                    else -> "Pending Admin Review"
-                                },
-                                fontSize = 11.sp,
-                                color = when {
-                                    overdue -> AlthafColors.Crimson
-                                    item.itemStatus == "READY" -> AlthafColors.Emerald
-                                    item.itemStatus == "PREPARING" -> AlthafColors.Amber
-                                    item.itemStatus == "CONFIRMED" -> AlthafColors.Indigo
-                                    else -> AlthafColors.TextSecondary
-                                },
-                                fontWeight = if (item.itemStatus == "READY") FontWeight.Bold else FontWeight.Normal,
+                            IsolatedWaiterItemStatusText(
+                                item = item,
+                                delayThresholdMin = delayThresholdMin,
+                                tickerFlow = tickerFlow,
+                                serverClockOffsetMs = serverClockOffsetMs,
                             )
                         }
 
@@ -1658,17 +1640,62 @@ fun WaiterAlertsScreen(
 }
 
 @Composable
+private fun IsolatedWaiterItemStatusText(
+    item: WaiterOrderItem,
+    delayThresholdMin: Int,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
+) {
+    val itemNowMs = if (item.itemStatus == "READY") {
+        val tickMs by tickerFlow.collectAsState()
+        tickMs + serverClockOffsetMs
+    } else {
+        System.currentTimeMillis() + serverClockOffsetMs
+    }
+    val itemReadyWaitMs = if (item.itemStatus == "READY" && item.kitchenReadyAt != null) {
+        ServerTimeUtils.elapsedBetween(item.kitchenReadyAt, item.servedAt, itemNowMs)
+    } else null
+    val overdue = item.itemStatus == "READY" &&
+        (itemReadyWaitMs ?: 0L) >= delayThresholdMin * 60_000L
+
+    Text(
+        text = when (item.itemStatus) {
+            "CONFIRMED" -> "Confirmed • Kitchen Queued"
+            "PREPARING" -> "Preparing in Kitchen"
+            "READY" -> "Ready Wait: ${ServerTimeUtils.formatDurationMs(itemReadyWaitMs)}${if (overdue) " (OVER 8M)" else ""}"
+            "SERVED" -> "Served at ${ServerTimeUtils.formatClock(item.servedAt)}"
+            "CANCELLED" -> "Cancelled"
+            else -> "Pending Admin Review"
+        },
+        fontSize = 11.sp,
+        color = when {
+            overdue -> AlthafColors.Crimson
+            item.itemStatus == "READY" -> AlthafColors.Emerald
+            item.itemStatus == "PREPARING" -> AlthafColors.Amber
+            item.itemStatus == "CONFIRMED" -> AlthafColors.Indigo
+            else -> AlthafColors.TextSecondary
+        },
+        fontWeight = if (item.itemStatus == "READY") FontWeight.Bold else FontWeight.Normal,
+    )
+}
+
+@Composable
 private fun WaiterOrderTimerStrip(
     submittedIso: String?,
     totalEndIso: String?,
     acceptedAt: String?,
     rejectedAt: String?,
     readyAt: String?,
+    isLive: Boolean,
     tickerFlow: StateFlow<Long>,
     serverClockOffsetMs: Long,
 ) {
-    val tickMs by tickerFlow.collectAsState()
-    val effectiveServerNowMs = tickMs + serverClockOffsetMs
+    val effectiveServerNowMs = if (isLive) {
+        val tickMs by tickerFlow.collectAsState()
+        tickMs + serverClockOffsetMs
+    } else {
+        System.currentTimeMillis() + serverClockOffsetMs
+    }
     val timerTotalMs = ServerTimeUtils.elapsedBetween(submittedIso, totalEndIso, effectiveServerNowMs)
     val timerAdminReviewMs = ServerTimeUtils.elapsedBetween(
         submittedIso,
@@ -1706,6 +1733,27 @@ private fun WaiterOrderTimerStrip(
 }
 
 @Composable
+private fun IsolatedSessionDurationText(
+    sessionCode: String,
+    seatCount: Int,
+    startedAtIso: String?,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
+) {
+    val tickMs by tickerFlow.collectAsState()
+    val openedElapsedMs = ServerTimeUtils.elapsedBetween(
+        startedAtIso,
+        null,
+        tickMs + serverClockOffsetMs,
+    )
+    Text(
+        text = "$sessionCode • $seatCount Seats • Duration ${ServerTimeUtils.formatDurationMs(openedElapsedMs)}",
+        fontSize = 12.sp,
+        color = AlthafColors.TextSecondary,
+    )
+}
+
+@Composable
 private fun ActiveTableSessionView(
     tableNumber: Int,
     tableStatus: String,
@@ -1720,12 +1768,7 @@ private fun ActiveTableSessionView(
     val activeOrders = orders.filter { it.orderStatus !in listOf("CANCELLED", "REJECTED") }
     val sessionBillTotal = session?.totalAmount?.takeIf { it > 0.0 }
         ?: activeOrders.sumOf { it.totalAmount }
-    val tickMs by vm.tickerFlow.collectAsState()
-    val openedElapsedMs = ServerTimeUtils.elapsedBetween(
-        session?.openedAt ?: activeOrders.minByOrNull { it.createdAt ?: "" }?.createdAt,
-        null,
-        tickMs + state.serverClockOffsetMs,
-    )
+    val sessionStartedIso = session?.openedAt ?: activeOrders.minByOrNull { it.createdAt ?: "" }?.createdAt
 
     val displaySeats = seats.ifEmpty {
         (1..seatCount).map { i ->
@@ -1764,10 +1807,12 @@ private fun ActiveTableSessionView(
                             }
                         }
                         Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = "${session?.sessionCode ?: "Active Session"} • $seatCount Seats • Duration ${ServerTimeUtils.formatDurationMs(openedElapsedMs)}",
-                            fontSize = 12.sp,
-                            color = AlthafColors.TextSecondary,
+                        IsolatedSessionDurationText(
+                            sessionCode = session?.sessionCode ?: "Active Session",
+                            seatCount = seatCount,
+                            startedAtIso = sessionStartedIso,
+                            tickerFlow = vm.tickerFlow,
+                            serverClockOffsetMs = state.serverClockOffsetMs,
                         )
                     }
                     OutlinedButton(onClick = { vm.selectTab(WaiterTab.TABLES) }) {

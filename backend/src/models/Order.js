@@ -494,6 +494,12 @@ const orderSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+orderSchema.index({ createdAt: -1, _id: -1 });
+orderSchema.index({ assignedWaiter: 1, createdAt: -1 });
+orderSchema.index({ submittedByRole: 1, createdAt: -1 });
+orderSchema.index({ tableSession: 1, sessionClosedAt: 1, orderStatus: 1, createdAt: 1 });
+orderSchema.index({ billGroup: 1, createdAt: 1 });
+orderSchema.index({ orderStatus: 1, acceptedAt: 1, createdAt: 1 });
 orderSchema.index({ tableNumber: 1, createdAt: -1 });
 orderSchema.index({ tableNumber: 1, sessionClosedAt: 1, orderStatus: 1, createdAt: -1 });
 orderSchema.index({ sessionClosedAt: 1, tableNumber: 1, orderStatus: 1 });

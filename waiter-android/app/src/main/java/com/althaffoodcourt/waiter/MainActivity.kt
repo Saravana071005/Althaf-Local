@@ -27,4 +27,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         waiterViewModel.onAppResumed()
     }
+
+    override fun onPause() {
+        waiterViewModel.onAppPaused()
+        super.onPause()
+    }
 }

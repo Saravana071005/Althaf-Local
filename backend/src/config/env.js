@@ -397,11 +397,16 @@ export function isOriginAllowed(origin) {
   return false;
 }
 
+let cachedSafeEnvDiagnostics = null;
+
 export function getSafeEnvDiagnostics() {
+  if (cachedSafeEnvDiagnostics) return cachedSafeEnvDiagnostics;
   const uriCheck = inspectMongoUriState(env.mongodbUri);
-  return {
+  cachedSafeEnvDiagnostics = {
     envSource: env.envSource,
-    envFileConfiguredPath: env.envFilePath ? path.basename(path.dirname(env.envFilePath)) + path.sep + path.basename(env.envFilePath) : null,
+    envFileConfiguredPath: env.envFilePath
+      ? path.basename(path.dirname(env.envFilePath)) + path.sep + path.basename(env.envFilePath)
+      : null,
     appDataEnvExists: env.appDataEnvExists,
     backendEnvExists: env.backendEnvExists,
     mongoUriPresent: Boolean(env.mongodbUri),
@@ -409,6 +414,7 @@ export function getSafeEnvDiagnostics() {
     hasPlaceholder: uriCheck.hasPlaceholder,
     mongodbDatabase: env.mongodbDatabase || 'test',
   };
+  return cachedSafeEnvDiagnostics;
 }
 
 // Safe startup diagnostic (never logs MONGODB_URI, username, password, or secrets)

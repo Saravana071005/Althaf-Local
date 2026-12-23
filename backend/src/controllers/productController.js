@@ -7,7 +7,7 @@ import { withMongoTransaction } from '../config/db.js';
 import { AvailabilityHistory } from '../models/AvailabilityHistory.js';
 import { Category } from '../models/Category.js';
 import { Product } from '../models/Product.js';
-import { recordAuditLog } from '../services/auditService.js';
+import { recordAuditLog, recordAuditLogAsync } from '../services/auditService.js';
 import { deleteCloudinaryAsset, uploadImageBuffer } from '../services/cloudinaryService.js';
 import { emitRealtimeEvent } from '../services/socketService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
@@ -206,59 +206,53 @@ export const createProduct = asyncHandler(async (req, res) => {
     cloudinaryPublicId = uploaded.cloudinaryPublicId || '';
   }
 
-  const created = await withMongoTransaction(async (session) => {
-    const opts = session ? { session } : {};
-    const cat = await Category.findById(categoryId).select('_id').session(session).lean();
-    if (!cat) {
-      throw Object.assign(new Error('Selected category does not exist.'), { statusCode: 404 });
-    }
+  const [cat, productId] = await Promise.all([
+    measureDbCall(() => Category.findById(categoryId).select('_id name slug sortOrder').lean()),
+    measureDbCall(() => generateNextProductCode()),
+  ]);
+  if (!cat) {
+    return sendError(res, 'Selected category does not exist.', 404);
+  }
 
-    const productId = await generateNextProductCode(session);
-    const cleanAvail = AVAILABILITY_LIST.includes(availability) ? availability : 'AVAILABLE';
-    const visibleFlag =
-      isVisible === undefined ? true : isVisible === 'true' || isVisible === true;
-    const waiterVisibleFlag =
-      waiterVisible === undefined ? true : waiterVisible === 'true' || waiterVisible === true;
-    const vegFlag = isVeg === 'true' || isVeg === true;
+  const cleanAvail = AVAILABILITY_LIST.includes(availability) ? availability : 'AVAILABLE';
+  const visibleFlag =
+    isVisible === undefined ? true : isVisible === 'true' || isVisible === true;
+  const waiterVisibleFlag =
+    waiterVisible === undefined ? true : waiterVisible === 'true' || waiterVisible === true;
+  const vegFlag = isVeg === 'true' || isVeg === true;
 
-    const [inserted] = await Product.create(
-      [
-        {
-          productId,
-          productName: String(productName).trim(),
-          description: String(description).trim(),
-          categoryId: cat._id,
-          price: parsedPrice,
-          stockQuantity: parsedStock,
-          displayOrder: parsedDisplayOrder,
-          imageUrl: finalImageUrl,
-          cloudinaryPublicId,
-          availability: cleanAvail,
-          isVisible: visibleFlag,
-          waiterVisible: waiterVisibleFlag,
-          isVeg: vegFlag,
-        },
-      ],
-      opts
-    );
+  const inserted = await measureDbCall(() =>
+    Product.create({
+      productId,
+      productName: String(productName).trim(),
+      description: String(description).trim(),
+      categoryId: cat._id,
+      price: parsedPrice,
+      stockQuantity: parsedStock,
+      displayOrder: parsedDisplayOrder,
+      imageUrl: finalImageUrl,
+      cloudinaryPublicId,
+      availability: cleanAvail,
+      isVisible: visibleFlag,
+      waiterVisible: waiterVisibleFlag,
+      isVeg: vegFlag,
+    })
+  );
 
-    const populated = await findProductDocByParam(inserted._id, session);
-    await recordAuditLog(
-      {
-        actor: req.user,
-        action: 'PRODUCT_CREATED',
-        entityType: 'PRODUCT',
-        entityId: String(inserted._id),
-        summary: `Created dish "${populated.productName}" (${populated.productId}) at ₹${parsedPrice}`,
-      },
-      session
-    );
+  const plainCreated = inserted.toObject();
+  plainCreated.categoryId = cat;
+  const created = serializeProduct(plainCreated);
 
-    return serializeProduct(populated);
+  recordAuditLogAsync({
+    actor: req.user,
+    action: 'PRODUCT_CREATED',
+    entityType: 'PRODUCT',
+    entityId: String(inserted._id),
+    summary: `Created dish "${created.productName}" (${created.productId}) at ₹${parsedPrice}`,
   });
 
-  emitRealtimeEvent('menu:updated', { action: 'created', product: created });
   await invalidateCatalogCaches();
+  emitRealtimeEvent('menu:updated', { action: 'created', product: created });
   return sendSuccess(res, created, 'Product created.', 201);
 });
 
@@ -293,13 +287,19 @@ export const updateProduct = asyncHandler(async (req, res) => {
     existing.description = String(description).trim();
   }
 
+  let nextCategoryObj = existing.categoryId;
   if (categoryId !== undefined) {
     if (!mongoose.Types.ObjectId.isValid(String(categoryId))) {
       return sendError(res, 'Invalid categoryId.', 400);
     }
-    const cat = await Category.findById(categoryId).select('_id').lean();
-    if (!cat) return sendError(res, 'Category not found.', 404);
-    existing.categoryId = cat._id;
+    if (String(existing.categoryId?._id || existing.categoryId) !== String(categoryId)) {
+      const cat = await measureDbCall(() =>
+        Category.findById(categoryId).select('_id name slug sortOrder').lean()
+      );
+      if (!cat) return sendError(res, 'Category not found.', 404);
+      existing.categoryId = cat._id;
+      nextCategoryObj = cat;
+    }
   }
 
   if (price !== undefined) {
@@ -380,48 +380,40 @@ export const updateProduct = asyncHandler(async (req, res) => {
     }
   }
 
-  const enriched = await withMongoTransaction(async (session) => {
-    const opts = session ? { session } : {};
-    await existing.save(opts);
+  await measureDbCall(() => existing.save());
+  const plainUpdated = existing.toObject();
+  if (nextCategoryObj && typeof nextCategoryObj === 'object') {
+    plainUpdated.categoryId = nextCategoryObj;
+  }
+  const enriched = serializeProduct(plainUpdated);
 
-    if (existing.availability !== previousAvailability) {
-      await AvailabilityHistory.create(
-        [
-          {
-            productId: existing._id,
-            productCode: existing.productId,
-            productName: existing.productName,
-            previousAvailability,
-            nextAvailability: existing.availability,
-            changedBy: req.user?.adminId || 'ADMIN',
-          },
-        ],
-        opts
-      );
-    }
-
-    const reloaded = await findProductDocByParam(existing._id, session);
-    await recordAuditLog(
-      {
-        actor: req.user,
-        action: 'PRODUCT_UPDATED',
-        entityType: 'PRODUCT',
-        entityId: String(existing._id),
-        summary: `Updated "${reloaded.productName}" (₹${reloaded.price}, ${reloaded.availability})`,
-      },
-      session
-    );
-
-    return serializeProduct(reloaded);
-  });
-
-  // Only remove the superseded Cloudinary asset after DB commit succeeds
-  if (pendingDeleteCloudinaryId) {
-    await deleteCloudinaryAsset(pendingDeleteCloudinaryId);
+  if (existing.availability !== previousAvailability) {
+    AvailabilityHistory.create({
+      productId: existing._id,
+      productCode: existing.productId,
+      productName: existing.productName,
+      previousAvailability,
+      nextAvailability: existing.availability,
+      changedBy: req.user?.adminId || 'ADMIN',
+    }).catch(() => {});
   }
 
-  emitRealtimeEvent('menu:updated', { action: 'updated', product: enriched });
+  recordAuditLogAsync({
+    actor: req.user,
+    action: 'PRODUCT_UPDATED',
+    entityType: 'PRODUCT',
+    entityId: String(existing._id),
+    summary: `Updated "${enriched.productName}" (₹${enriched.price}, ${enriched.availability})`,
+  });
+
+  if (pendingDeleteCloudinaryId) {
+    setImmediate(() => {
+      deleteCloudinaryAsset(pendingDeleteCloudinaryId).catch(() => {});
+    });
+  }
+
   await invalidateCatalogCaches();
+  emitRealtimeEvent('menu:updated', { action: 'updated', product: enriched });
   return sendSuccess(res, enriched, 'Product updated across ecosystem.');
 });
 
@@ -435,50 +427,37 @@ export const updateProductAvailability = asyncHandler(async (req, res) => {
     );
   }
 
-  const enriched = await withMongoTransaction(async (session) => {
-    const opts = session ? { session } : {};
-    const existing = await findProductDocByParam(req.params.id, session);
-    if (!existing) {
-      throw Object.assign(new Error('Product not found.'), { statusCode: 404 });
-    }
+  const existing = await measureDbCall(() => findProductDocByParam(req.params.id));
+  if (!existing) {
+    return sendError(res, 'Product not found.', 404);
+  }
 
-    const previousAvailability = existing.availability;
-    existing.availability = availability;
-    await existing.save(opts);
+  const previousAvailability = existing.availability;
+  existing.availability = availability;
+  await measureDbCall(() => existing.save());
+  const enriched = serializeProduct(existing);
 
-    if (availability !== previousAvailability) {
-      await AvailabilityHistory.create(
-        [
-          {
-            productId: existing._id,
-            productCode: existing.productId,
-            productName: existing.productName,
-            previousAvailability,
-            nextAvailability: availability,
-            changedBy: req.user?.adminId || 'ADMIN',
-          },
-        ],
-        opts
-      );
-    }
+  if (availability !== previousAvailability) {
+    AvailabilityHistory.create({
+      productId: existing._id,
+      productCode: existing.productId,
+      productName: existing.productName,
+      previousAvailability,
+      nextAvailability: availability,
+      changedBy: req.user?.adminId || 'ADMIN',
+    }).catch(() => {});
+  }
 
-    const reloaded = await findProductDocByParam(existing._id, session);
-    await recordAuditLog(
-      {
-        actor: req.user,
-        action: 'AVAILABILITY_UPDATED',
-        entityType: 'PRODUCT',
-        entityId: String(existing._id),
-        summary: `Changed "${reloaded.productName}" availability: ${previousAvailability} -> ${availability}`,
-      },
-      session
-    );
-
-    return serializeProduct(reloaded);
+  recordAuditLogAsync({
+    actor: req.user,
+    action: 'AVAILABILITY_UPDATED',
+    entityType: 'PRODUCT',
+    entityId: String(existing._id),
+    summary: `Changed "${enriched.productName}" availability: ${previousAvailability} -> ${availability}`,
   });
 
-  emitRealtimeEvent('menu:updated', { action: 'availability_changed', product: enriched });
   await invalidateCatalogCaches();
+  emitRealtimeEvent('menu:updated', { action: 'availability_changed', product: enriched });
   return sendSuccess(res, enriched, `Availability updated to ${availability}.`);
 });
 
@@ -486,79 +465,68 @@ export const updateProductOffer = asyncHandler(async (req, res) => {
   const { isActive, offerPrice, label, startDate, expiryDate } = req.body || {};
   const nextActive = Boolean(isActive);
 
-  const enriched = await withMongoTransaction(async (session) => {
-    const opts = session ? { session } : {};
-    const existing = await findProductDocByParam(req.params.id, session);
-    if (!existing) {
-      throw Object.assign(new Error('Product not found.'), { statusCode: 404 });
+  const existing = await measureDbCall(() => findProductDocByParam(req.params.id));
+  if (!existing) {
+    return sendError(res, 'Product not found.', 404);
+  }
+
+  const originalPrice = roundCurrency(existing.price);
+
+  if (!nextActive && (offerPrice === null || offerPrice === undefined || offerPrice === '')) {
+    existing.offer = {
+      isActive: false,
+      offerPrice: null,
+      label: String(label ?? existing.offer?.label ?? '').trim(),
+      startDate: null,
+      expiryDate: null,
+    };
+  } else {
+    const parsedOfferPrice = roundCurrency(offerPrice);
+    if (!Number.isFinite(parsedOfferPrice) || parsedOfferPrice <= 0) {
+      return sendError(res, 'Offer price must be greater than 0.', 400);
+    }
+    if (parsedOfferPrice >= originalPrice) {
+      return sendError(
+        res,
+        `Offer price (₹${parsedOfferPrice}) must be strictly lower than original price (₹${originalPrice}).`,
+        400
+      );
     }
 
-    const originalPrice = roundCurrency(existing.price);
-
-    if (!nextActive && (offerPrice === null || offerPrice === undefined || offerPrice === '')) {
-      existing.offer = {
-        isActive: false,
-        offerPrice: null,
-        label: String(label ?? existing.offer?.label ?? '').trim(),
-        startDate: null,
-        expiryDate: null,
-      };
-    } else {
-      const parsedOfferPrice = roundCurrency(offerPrice);
-      if (!Number.isFinite(parsedOfferPrice) || parsedOfferPrice <= 0) {
-        throw Object.assign(new Error('Offer price must be greater than 0.'), { statusCode: 400 });
-      }
-      if (parsedOfferPrice >= originalPrice) {
-        throw Object.assign(
-          new Error(
-            `Offer price (₹${parsedOfferPrice}) must be strictly lower than original price (₹${originalPrice}).`
-          ),
-          { statusCode: 400 }
-        );
-      }
-
-      const parsedStart = parseOfferOrCouponDate(startDate, { endOfDayIfDateOnly: false });
-      const parsedExpiry = parseOfferOrCouponDate(expiryDate, { endOfDayIfDateOnly: true });
-      if (startDate && !parsedStart) {
-        throw Object.assign(new Error('Invalid offer start date.'), { statusCode: 400 });
-      }
-      if (expiryDate && !parsedExpiry) {
-        throw Object.assign(new Error('Invalid offer expiry date.'), { statusCode: 400 });
-      }
-      if (parsedStart && parsedExpiry && parsedExpiry.getTime() <= parsedStart.getTime()) {
-        throw Object.assign(new Error('Offer expiry date must be later than start date.'), {
-          statusCode: 400,
-        });
-      }
-
-      existing.offer = {
-        isActive: nextActive,
-        offerPrice: parsedOfferPrice,
-        label: String(label || '').trim(),
-        startDate: parsedStart,
-        expiryDate: parsedExpiry,
-      };
+    const parsedStart = parseOfferOrCouponDate(startDate, { endOfDayIfDateOnly: false });
+    const parsedExpiry = parseOfferOrCouponDate(expiryDate, { endOfDayIfDateOnly: true });
+    if (startDate && !parsedStart) {
+      return sendError(res, 'Invalid offer start date.', 400);
+    }
+    if (expiryDate && !parsedExpiry) {
+      return sendError(res, 'Invalid offer expiry date.', 400);
+    }
+    if (parsedStart && parsedExpiry && parsedExpiry.getTime() <= parsedStart.getTime()) {
+      return sendError(res, 'Offer expiry date must be later than start date.', 400);
     }
 
-    await existing.save(opts);
+    existing.offer = {
+      isActive: nextActive,
+      offerPrice: parsedOfferPrice,
+      label: String(label || '').trim(),
+      startDate: parsedStart,
+      expiryDate: parsedExpiry,
+    };
+  }
 
-    const reloaded = await findProductDocByParam(existing._id, session);
-    await recordAuditLog(
-      {
-        actor: req.user,
-        action: 'PRODUCT_OFFER_UPDATED',
-        entityType: 'PRODUCT',
-        entityId: String(existing._id),
-        summary: `Updated promotional offer for "${reloaded.productName}"`,
-      },
-      session
-    );
+  await measureDbCall(() => existing.save());
+  const enriched = serializeProduct(existing);
 
-    return serializeProduct(reloaded);
+  recordAuditLogAsync({
+    actor: req.user,
+    action: 'PRODUCT_OFFER_UPDATED',
+    entityType: 'PRODUCT',
+    entityId: String(existing._id),
+    summary: `Updated promotional offer for "${enriched.productName}"`,
   });
 
-  emitRealtimeEvent('menu:updated', { action: 'offer_updated', product: enriched });
   await invalidateCatalogCaches();
+  emitRealtimeEvent('menu:updated', { action: 'offer_updated', product: enriched });
   return sendSuccess(
     res,
     enriched,
@@ -569,17 +537,11 @@ export const updateProductOffer = asyncHandler(async (req, res) => {
 });
 
 export const deleteProduct = asyncHandler(async (req, res) => {
-  const existing = await findProductDocByParam(req.params.id);
-  if (!existing) {
-    return sendError(res, 'Product not found.', 404);
-  }
-
-  const archivedId = String(existing._id);
-
-  await withMongoTransaction(async (session) => {
-    const opts = session ? { session } : {};
-    await Product.updateOne(
-      { _id: existing._id },
+  const key = String(req.params.id || '').trim();
+  const idMatch = mongoose.Types.ObjectId.isValid(key) ? { _id: key } : { productId: key };
+  const archived = await measureDbCall(() =>
+    Product.findOneAndUpdate(
+      { ...idMatch, isDeleted: { $ne: true } },
       {
         $set: {
           isDeleted: true,
@@ -590,22 +552,24 @@ export const deleteProduct = asyncHandler(async (req, res) => {
           deletedBy: req.user?.adminId || 'ADMIN',
         },
       },
-      opts
-    );
-    await recordAuditLog(
-      {
-        actor: req.user,
-        action: 'PRODUCT_ARCHIVED',
-        entityType: 'PRODUCT',
-        entityId: archivedId,
-        summary: `Archived product "${existing.productName}" (${existing.productId}); historical order snapshots preserved`,
-      },
-      session
-    );
+      { new: true, projection: '_id productName productId' }
+    ).lean()
+  );
+  if (!archived) {
+    return sendError(res, 'Product not found.', 404);
+  }
+
+  const archivedId = String(archived._id);
+  recordAuditLogAsync({
+    actor: req.user,
+    action: 'PRODUCT_ARCHIVED',
+    entityType: 'PRODUCT',
+    entityId: archivedId,
+    summary: `Archived product "${archived.productName}" (${archived.productId}); historical order snapshots preserved`,
   });
 
-  emitRealtimeEvent('menu:updated', { action: 'archived', productId: archivedId });
   await invalidateCatalogCaches();
+  emitRealtimeEvent('menu:updated', { action: 'archived', productId: archivedId });
   return sendSuccess(
     res,
     { deletedId: archivedId, archived: true },

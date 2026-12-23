@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import AdminLayout from './components/AdminLayout';
 import ToastContainer from './components/ToastContainer';
@@ -6,17 +6,18 @@ import { AdminProvider, useAdmin } from './context/AdminContext';
 
 import LoginPage from './pages/LoginPage';
 import ChefLoginPage from './pages/ChefLoginPage';
-import DashboardPage from './pages/DashboardPage';
-import ProductManagementPage from './pages/ProductManagementPage';
-import CategoriesPage from './pages/CategoriesPage';
-import LiveOrdersPage from './pages/LiveOrdersPage';
-import KitchenDashboardPage from './pages/KitchenDashboardPage';
-import TableManagementPage from './pages/TableManagementPage';
-import BillingPage from './pages/BillingPage';
-import OrderHistoryPage from './pages/OrderHistoryPage';
-import CustomersPage from './pages/CustomersPage';
-import CouponsPage from './pages/CouponsPage';
-import SettingsPage from './pages/SettingsPage';
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const ProductManagementPage = lazy(() => import('./pages/ProductManagementPage'));
+const CategoriesPage = lazy(() => import('./pages/CategoriesPage'));
+const LiveOrdersPage = lazy(() => import('./pages/LiveOrdersPage'));
+const KitchenDashboardPage = lazy(() => import('./pages/KitchenDashboardPage'));
+const TableManagementPage = lazy(() => import('./pages/TableManagementPage'));
+const BillingPage = lazy(() => import('./pages/BillingPage'));
+const OrderHistoryPage = lazy(() => import('./pages/OrderHistoryPage'));
+const CustomersPage = lazy(() => import('./pages/CustomersPage'));
+const CouponsPage = lazy(() => import('./pages/CouponsPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
 function RequireRole({ allowedRoles, children }) {
   const { user, authChecking } = useAdmin();
@@ -49,7 +50,7 @@ function AdminRoutesShell() {
   const { toasts, dismissToast } = useAdmin();
 
   return (
-    <>
+    <Suspense fallback={<div style={{ padding: '2rem', color: 'var(--color-muted)' }}>Loading...</div>}>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/chef/login" element={<ChefLoginPage />} />
@@ -154,7 +155,7 @@ function AdminRoutesShell() {
         </Route>
       </Routes>
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-    </>
+    </Suspense>
   );
 }
 

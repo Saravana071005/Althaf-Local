@@ -74,6 +74,8 @@ tableDailyAccessSchema.index(
   { waiter: 1, tableNumber: 1, businessDate: 1 },
   { unique: true }
 );
+tableDailyAccessSchema.index({ waiter: 1, businessDate: 1, status: 1 });
+tableDailyAccessSchema.index({ status: 1, businessDate: 1 });
 
 export const TableDailyAccess =
   mongoose.models.TableDailyAccess ||

@@ -304,15 +304,19 @@ export async function setAdminTableReleasePassword({
   const waiters = await User.find({ role: 'WAITER', isActive: { $ne: false } })
     .select('passwordHash adminId name')
     .lean();
-  for (const w of waiters) {
-    if (w.passwordHash && (await verifyUserPassword(raw, w.passwordHash))) {
-      throw Object.assign(
-        new Error(
-          `For security, the Table Release Password cannot match Waiter "${w.adminId}"'s login password.`
-        ),
-        { statusCode: 400 }
-      );
-    }
+  const matches = await Promise.all(
+    waiters.map(async (w) =>
+      w.passwordHash && (await verifyUserPassword(raw, w.passwordHash)) ? w : null
+    )
+  );
+  const matchedWaiter = matches.find(Boolean);
+  if (matchedWaiter) {
+    throw Object.assign(
+      new Error(
+        `For security, the Table Release Password cannot match Waiter "${matchedWaiter.adminId}"'s login password.`
+      ),
+      { statusCode: 400 }
+    );
   }
 
   const hash = await bcrypt.hash(raw, 10);
