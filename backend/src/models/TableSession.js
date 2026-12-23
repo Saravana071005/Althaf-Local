@@ -24,14 +24,14 @@ const tableSessionSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: 1,
-      max: 6,
+      max: 999,
       index: true,
     },
     seatCount: {
       type: Number,
       default: 4,
       min: 1,
-      max: 12,
+      max: 20,
     },
     billGroupIds: [
       {

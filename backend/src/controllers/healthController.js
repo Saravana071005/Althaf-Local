@@ -2,6 +2,7 @@ import { ensureDatabaseReady, getDatabaseHealth } from '../config/db.js';
 import { env, isCloudinaryConfigured, isJwtSecretConfigured } from '../config/env.js';
 import { getRedisHealth } from '../config/redis.js';
 import { getPerfSnapshot } from '../middleware/perfMiddleware.js';
+import { Setting } from '../models/Setting.js';
 import { seedInitialDatabase } from '../services/seedService.js';
 
 export async function getHealth(req, res) {
@@ -12,7 +13,15 @@ export async function getHealth(req, res) {
   }
 
   const db = getDatabaseHealth();
-  const redis = await getRedisHealth();
+  const [redis, settingSummary] = await Promise.all([
+    getRedisHealth(),
+    db.connected
+      ? Setting.findOne({ key: 'restaurant' })
+          .select('disableSampleSeed lastFreshResetAt')
+          .lean()
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
   const statusCode = db.connected ? 200 : 503;
 
   return res.status(statusCode).json({
@@ -23,6 +32,9 @@ export async function getHealth(req, res) {
     data: {
       service: 'altaf-food-court-backend',
       serverStatus: 'running',
+      gitCommit: process.env.RENDER_GIT_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || '',
+      disableSampleSeed: Boolean(settingSummary?.disableSampleSeed),
+      lastFreshResetAt: settingSummary?.lastFreshResetAt || null,
       status: db.connected ? 'healthy' : 'disconnected',
       runtime: env.desktopMode
         ? 'electron-desktop'

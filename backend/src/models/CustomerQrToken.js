@@ -12,7 +12,7 @@ const customerQrTokenSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: 1,
-      max: 6,
+      max: 999,
       index: true,
     },
     tokenHash: {

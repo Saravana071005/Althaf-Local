@@ -66,7 +66,7 @@ export function normalizeSeatList(rawSeats, seatCount = 4, { allowEmpty = false 
 }
 
 export function buildSeatsMap(seatCount = 4, billGroups = []) {
-  const count = Math.max(1, Math.min(12, Number(seatCount || 4)));
+  const count = Math.max(1, Math.min(20, Number(seatCount || 4)));
   const openGroups = (billGroups || []).filter(
     (bg) => bg.status === BILL_GROUP_STATUS.ACTIVE || bg.status === BILL_GROUP_STATUS.PAYMENT_PENDING
   );
@@ -410,11 +410,18 @@ export async function createBillGroupInSession({
     opts
   );
 
+  tableDoc.currentSessionId = sessionDoc._id;
+  tableDoc.engagedAt = tableDoc.engagedAt || sessionDoc.openedAt || now;
   if (tableDoc.currentStatus === TABLE_STATUS.AVAILABLE) {
     tableDoc.currentStatus = TABLE_STATUS.OCCUPIED;
   }
   if (tableDoc.occupancyStatus === TABLE_OCCUPANCY.AVAILABLE) {
     tableDoc.occupancyStatus = TABLE_OCCUPANCY.OCCUPIED;
+  }
+  if (!tableDoc.assignedWaiter && actorUser?.role === 'WAITER' && actorUser?.id && mongoose.Types.ObjectId.isValid(String(actorUser.id))) {
+    tableDoc.assignedWaiter = new mongoose.Types.ObjectId(String(actorUser.id));
+    tableDoc.assignedWaiterId = actorUser.adminId || '';
+    tableDoc.assignedWaiterName = actorUser.name || '';
   }
   await tableDoc.save(opts);
 
@@ -965,8 +972,8 @@ export async function updateTableSeatCountConfig({
 }) {
   const tblNum = Number(tableNumber);
   const parsedCount = Number(seatCount);
-  if (!Number.isInteger(parsedCount) || parsedCount < 1 || parsedCount > 12) {
-    throw Object.assign(new Error('seatCount must be an integer between 1 and 12.'), {
+  if (!Number.isInteger(parsedCount) || parsedCount < 1 || parsedCount > 20) {
+    throw Object.assign(new Error('seatCount must be an integer between 1 and 20.'), {
       statusCode: 400,
     });
   }
@@ -975,7 +982,7 @@ export async function updateTableSeatCountConfig({
     const opts = session ? { session } : {};
     const tableDoc = await Table.findOne({ tableNumber: tblNum }).session(session);
     if (!tableDoc) {
-      throw Object.assign(new Error(`Table 0${tblNum} not found.`), { statusCode: 404 });
+      throw Object.assign(new Error(`Table ${tblNum} not found.`), { statusCode: 404 });
     }
 
     const activeSession = await TableSession.findOne({

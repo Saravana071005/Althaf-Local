@@ -45,7 +45,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
@@ -147,15 +146,6 @@ fun WaiterRootScreen(
         WaiterLoginScreen(state = state, vm = vm)
     } else {
         WaiterMainShell(state = state, vm = vm)
-    }
-
-    if (state.showQrScanner) {
-        QrScannerDialog(
-            scanningBusy = state.scanningQr,
-            errorMessage = state.qrError,
-            onQrDetected = { vm.handleQrScanned(it) },
-            onDismiss = { vm.openQrScanner(false) },
-        )
     }
 }
 
@@ -648,40 +638,38 @@ fun WaiterTablesScreen(
     state: WaiterUiState,
     vm: WaiterViewModel,
 ) {
+    val activeCount = state.myOrders.count {
+        it.orderStatus !in listOf("SERVED", "COMPLETED", "REJECTED", "CANCELLED")
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(14.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        // Prominent Scan QR Button + Summary Pill
-        Button(
-            onClick = { vm.openQrScanner(true) },
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = AlthafColors.NavyPrimary),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp),
-        ) {
-            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(22.dp))
-            Spacer(modifier = Modifier.width(10.dp))
-            Text("Scan Table QR Code", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
+        // Minimal Compact Statistics Bar (Active Orders + Completed Today)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Surface(
                 color = Color.White,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, AlthafColors.Border),
                 modifier = Modifier.weight(1f),
             ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text("My Active Orders", fontSize = 11.sp, color = AlthafColors.TextSecondary)
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
-                        "${state.myOrders.count { it.orderStatus !in listOf("SERVED", "COMPLETED", "REJECTED", "CANCELLED") }}",
+                        "Active Orders",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AlthafColors.TextSecondary,
+                    )
+                    Text(
+                        "$activeCount",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = AlthafColors.NavyPrimary,
@@ -690,12 +678,21 @@ fun WaiterTablesScreen(
             }
             Surface(
                 color = Color.White,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, AlthafColors.Border),
                 modifier = Modifier.weight(1f),
             ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Completed Today", fontSize = 11.sp, color = AlthafColors.TextSecondary)
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "Completed Today",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AlthafColors.TextSecondary,
+                    )
                     Text(
                         "${state.completedOrdersCount}",
                         fontSize = 18.sp,
@@ -706,10 +703,10 @@ fun WaiterTablesScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "Select a Dining Table (01 – 06)",
-            fontSize = 14.sp,
+            text = "Dining Tables",
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
             color = AlthafColors.TextPrimary,
         )
@@ -720,23 +717,57 @@ fun WaiterTablesScreen(
                 CircularProgressIndicator(color = AlthafColors.NavyPrimary)
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(state.tables, key = { it.tableNumber }) { tbl ->
-                    TableGridCard(
-                        table = tbl,
-                        tickerFlow = vm.tickerFlow,
-                        serverClockOffsetMs = state.serverClockOffsetMs,
-                        onSelect = { vm.selectAndOpenTable(tbl.tableNumber) },
+            val diningTables = state.tables
+                .filter { it.isActive }
+                .sortedBy { it.tableNumber }
+            if (diningTables.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "No active dining tables configured.\nAsk Admin to add tables.",
+                        color = AlthafColors.TextSecondary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
                     )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(diningTables, key = { it.tableNumber }) { tbl ->
+                        TableGridCard(
+                            table = tbl,
+                            tickerFlow = vm.tickerFlow,
+                            serverClockOffsetMs = state.serverClockOffsetMs,
+                            onSelect = { vm.selectAndOpenTable(tbl.tableNumber) },
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun IsolatedTableTimerText(
+    startedAtIso: String?,
+    tickerFlow: StateFlow<Long>,
+    serverClockOffsetMs: Long,
+) {
+    val tickMs by tickerFlow.collectAsState()
+    val elapsedMs = ServerTimeUtils.elapsedBetween(
+        startedAtIso,
+        null,
+        tickMs + serverClockOffsetMs,
+    )
+    Text(
+        text = "Timer: ${ServerTimeUtils.formatDurationMs(elapsedMs)}",
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = AlthafColors.NavyPrimary,
+    )
 }
 
 @Composable
@@ -747,14 +778,36 @@ private fun TableGridCard(
     onSelect: () -> Unit,
 ) {
     val ownedByOther = !table.isAssignedToMe && !table.assignedWaiterId.isNullOrBlank()
-    val hasReadyItems = table.activeOrders.any { o -> o.items.any { it.itemStatus == "READY" } }
-    val oldestActiveIso = table.activeOrders.minByOrNull { it.createdAt ?: "" }?.createdAt ?: table.engagedAt
-    val trackTimer = table.activeOrders.isNotEmpty() || table.isAssignedToMe
+    val isOccupied = table.currentStatus != "AVAILABLE" ||
+        table.currentSession != null ||
+        table.activeOrders.isNotEmpty()
+    val hasReadyItems = isOccupied && table.activeOrders.any { o -> o.items.any { it.itemStatus == "READY" } }
+    val isPayPending = isOccupied && (table.currentStatus == "PAYMENT_PENDING" || table.currentSession?.status == "PAYMENT_PENDING")
+
+    val sessionStartedIso = if (isOccupied) {
+        table.currentSession?.startedAt
+            ?: table.currentSession?.openedAt
+            ?: table.sessionStartedAt
+            ?: table.engagedAt
+            ?: table.activeOrders.minByOrNull { it.createdAt ?: "" }?.createdAt
+    } else null
+
+    val latestOrderCode = if (isOccupied) {
+        table.activeOrders.firstOrNull()?.orderCode
+            ?: table.primaryOrderCode.takeIf { it.isNotBlank() }
+    } else null
+
+    val groupLabel = if (isOccupied) {
+        table.billGroups.firstOrNull { it.status in listOf("ACTIVE", "PAYMENT_PENDING") }?.groupName
+            ?: table.primaryGroupLabel.takeIf { it.isNotBlank() }
+            ?: table.activeOrders.firstOrNull()?.let { ord ->
+                ord.billGroupName.ifBlank { ord.customerName.orEmpty() }
+            }?.takeIf { it.isNotBlank() }
+    } else null
 
     val borderColor = when {
         hasReadyItems -> AlthafColors.Emerald
-        table.isAssignedToMe -> AlthafColors.NavyPrimary
-        ownedByOther -> AlthafColors.Border
+        isOccupied -> AlthafColors.NavyPrimary
         else -> AlthafColors.Border
     }
 
@@ -764,9 +817,13 @@ private fun TableGridCard(
             .clickable(enabled = !ownedByOther, onClick = onSelect),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (ownedByOther) Color(0xFFF1F5F9) else Color.White,
+            containerColor = when {
+                ownedByOther -> Color(0xFFF1F5F9)
+                isOccupied -> Color.White
+                else -> Color(0xFFFAFCFB)
+            },
         ),
-        border = BorderStroke(if (table.isAssignedToMe || hasReadyItems) 2.dp else 1.dp, borderColor),
+        border = BorderStroke(if (isOccupied || hasReadyItems) 1.5.dp else 1.dp, borderColor),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -775,40 +832,40 @@ private fun TableGridCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "TABLE 0${table.tableNumber}",
+                    text = table.tableName.takeIf { it.isNotBlank() } ?: "Table ${table.tableNumber}",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = if (ownedByOther) AlthafColors.TextSecondary else AlthafColors.TextPrimary,
                 )
                 if (ownedByOther) {
-                    Icon(Icons.Default.Lock, contentDescription = "Locked", tint = AlthafColors.TextSecondary, modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = "Locked",
+                        tint = AlthafColors.TextSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
                 }
             }
+
             Spacer(modifier = Modifier.height(6.dp))
 
-            val isPayPending = table.currentStatus == "PAYMENT_PENDING" || table.currentSession?.status == "PAYMENT_PENDING"
             val statusLabel = when {
+                !isOccupied -> "AVAILABLE"
                 hasReadyItems -> "ITEM READY"
                 isPayPending -> "PAYMENT PENDING"
-                table.isAssignedToMe && table.activeOrders.isNotEmpty() -> "OCCUPIED (${table.activeOrders.size})"
-                table.isAssignedToMe -> "OCCUPIED (MINE)"
-                ownedByOther -> "${table.assignedWaiterName ?: "OCCUPIED"}"
-                table.currentStatus == "OCCUPIED" -> "OCCUPIED"
-                else -> "AVAILABLE"
+                else -> "OCCUPIED"
             }
             val badgeBg = when {
+                !isOccupied -> AlthafColors.EmeraldBg
                 hasReadyItems -> AlthafColors.EmeraldBg
                 isPayPending -> AlthafColors.AmberBg
-                table.isAssignedToMe -> AlthafColors.SkyBg
-                ownedByOther -> Color(0xFFE2E8F0)
-                else -> AlthafColors.EmeraldBg
+                else -> Color(0xFFE0ECFF)
             }
             val badgeFg = when {
+                !isOccupied -> AlthafColors.Emerald
                 hasReadyItems -> AlthafColors.Emerald
                 isPayPending -> AlthafColors.Amber
-                table.isAssignedToMe -> AlthafColors.Sky
-                ownedByOther -> AlthafColors.TextSecondary
-                else -> AlthafColors.Emerald
+                else -> AlthafColors.NavyPrimary
             }
 
             Surface(color = badgeBg, shape = RoundedCornerShape(6.dp)) {
@@ -817,45 +874,47 @@ private fun TableGridCard(
                     color = badgeFg,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            if (table.releasedPendingCount > 0) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Surface(color = AlthafColors.CrimsonBg, shape = RoundedCornerShape(5.dp)) {
-                    Text(
-                        text = "${table.releasedPendingCount} Prev. Unpaid",
-                        color = AlthafColors.Crimson,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (isOccupied) {
+                if (sessionStartedIso != null) {
+                    IsolatedTableTimerText(
+                        startedAtIso = sessionStartedIso,
+                        tickerFlow = tickerFlow,
+                        serverClockOffsetMs = serverClockOffsetMs,
                     )
                 }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            if (trackTimer) {
-                val tickMs by tickerFlow.collectAsState()
-                val elapsedMs = ServerTimeUtils.elapsedBetween(
-                    oldestActiveIso,
-                    null,
-                    tickMs + serverClockOffsetMs,
-                )
-                Text(
-                    text = "Timer: ${ServerTimeUtils.formatDurationMs(elapsedMs)}",
-                    fontSize = 11.sp,
-                    color = AlthafColors.TextSecondary,
-                    fontWeight = FontWeight.Medium,
-                )
+                if (!latestOrderCode.isNullOrBlank()) {
+                    val extraCount = (table.orderCount - 1).coerceAtLeast(0)
+                    Text(
+                        text = if (extraCount > 0) "Order ID: $latestOrderCode (+$extraCount)" else "Order ID: $latestOrderCode",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AlthafColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!groupLabel.isNullOrBlank()) {
+                    Text(
+                        text = "Customer/Group: $groupLabel",
+                        fontSize = 11.sp,
+                        color = AlthafColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             } else {
                 Text(
-                    text = if (ownedByOther) "Assigned: ${table.assignedWaiterId ?: ""}" else "Tap to Take Order",
-                    fontSize = 11.sp,
+                    text = "No active order.",
+                    fontSize = 12.sp,
                     color = AlthafColors.TextSecondary,
-                    fontWeight = FontWeight.Medium,
                 )
             }
         }
@@ -874,7 +933,7 @@ fun WaiterMenuOrderScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("No Table Selected", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
-                Text("Select an available table or scan its QR code first.", fontSize = 13.sp, color = AlthafColors.TextSecondary)
+                Text("Select any available dining table on the Tables tab first.", fontSize = 13.sp, color = AlthafColors.TextSecondary)
                 Spacer(modifier = Modifier.height(14.dp))
                 Button(
                     onClick = { vm.selectTab(WaiterTab.TABLES) },

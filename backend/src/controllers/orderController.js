@@ -338,9 +338,22 @@ export async function executeCreateOrderCore({
 
   if (normalizedType === 'DINING') {
     parsedTable = Number(tableNumber);
-    if (!Number.isInteger(parsedTable) || parsedTable < 1 || parsedTable > TABLE_COUNT) {
-      throw Object.assign(new Error(`Valid dining tableNumber (1 to ${TABLE_COUNT}) is required.`), {
+    if (!Number.isInteger(parsedTable) || parsedTable < 1 || parsedTable > 999) {
+      throw Object.assign(new Error('Valid dining tableNumber is required.'), {
         statusCode: 400,
+      });
+    }
+    const configuredTable = await Table.findOne({ tableNumber: parsedTable })
+      .select('_id tableNumber isActive')
+      .lean();
+    if (!configuredTable) {
+      throw Object.assign(new Error(`Dining table ${parsedTable} does not exist.`), {
+        statusCode: 404,
+      });
+    }
+    if (configuredTable.isActive === false) {
+      throw Object.assign(new Error(`Dining table ${parsedTable} is currently inactive.`), {
+        statusCode: 409,
       });
     }
   }
@@ -980,7 +993,7 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
   const targetStatus =
     orderStatus === ORDER_STATUS.COMPLETED ? ORDER_STATUS.SERVED : orderStatus;
 
-  const { updatedDoc, releasedCoupon, rawTable, rawCustomerId, txCreatedAlerts = [], txResolvedAlerts = [] } = await withMongoTransaction(
+  const { updatedDoc, releasedCoupon, rawTable, rawCustomerId, releasedTable = false, txCreatedAlerts = [], txResolvedAlerts = [] } = await withMongoTransaction(
     async (session) => {
       const opts = session ? { session } : {};
       const orderDoc = await findOrderDocByParam(req.params.id, session);
@@ -1173,8 +1186,9 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
         }
       }
 
+      let syncRes = null;
       if (orderDoc.tableNumber) {
-        await refreshTableOccupancy(orderDoc.tableNumber, session, req.user);
+        syncRes = await refreshTableOccupancy(orderDoc.tableNumber, session, req.user);
       }
 
       await recordAuditLog(
@@ -1193,6 +1207,7 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
         releasedCoupon: released,
         rawTable: orderDoc.tableNumber,
         rawCustomerId: orderDoc.customer ? String(orderDoc.customer) : null,
+        releasedTable: Boolean(syncRes?.releasedAssignment),
         txCreatedAlerts,
         txResolvedAlerts,
       };
@@ -1218,9 +1233,23 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
 
   const sanitized = sanitizeOrderForResponse(updatedDoc);
   syncOrderRealtimeEvents(updatedDoc);
-  await invalidateOperationalCaches();
+  await invalidateOperationalCaches({ includeWaiterAccess: Boolean(releasedTable) });
   if (rawTable) {
     emitRealtimeEvent('table:updated', { tableNumber: rawTable });
+    emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+      tableNumber: rawTable,
+      sessionClosed: Boolean(releasedTable),
+    });
+    emitRoleEvent(['ADMIN', 'WAITER'], 'table:session:updated', {
+      tableNumber: rawTable,
+      sessionClosed: Boolean(releasedTable),
+    });
+    if (releasedTable && updatedDoc.assignedWaiter) {
+      emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:table:closed', {
+        tableNumber: rawTable,
+        orderCode: updatedDoc.orderCode,
+      });
+    }
   }
   if (updatedDoc.assignedWaiter) {
     if (targetStatus === ORDER_STATUS.ACCEPTED) {
@@ -1734,7 +1763,7 @@ export const cancelOrderByCustomer = asyncHandler(async (req, res) => {
   const submittedToken =
     req.body?.cancellationToken || req.headers['x-cancellation-token'] || '';
 
-  const { updatedDoc, releasedCoupon, rawTable, rawCustomerId, txCreatedAlerts = [], txResolvedAlerts = [] } = await withMongoTransaction(
+  const { updatedDoc, releasedCoupon, rawTable, rawCustomerId, releasedTable = false, txCreatedAlerts = [], txResolvedAlerts = [] } = await withMongoTransaction(
     async (session) => {
       const opts = session ? { session } : {};
       const orderDoc = await findOrderDocByParam(req.params.id, session);

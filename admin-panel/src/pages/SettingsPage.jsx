@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Eye,
   EyeOff,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -50,6 +51,7 @@ export default function SettingsPage() {
     fetchTableReleasePasswordStatus,
     updateTableReleasePassword,
     changeOwnPassword,
+    runFreshBusinessReset,
     currentApiUrl,
     showToast,
   } = useAdmin();
@@ -76,6 +78,11 @@ export default function SettingsPage() {
   const [releasePassConfirm, setReleasePassConfirm] = useState('');
   const [showReleasePass, setShowReleasePass] = useState(false);
   const [savingReleasePass, setSavingReleasePass] = useState(false);
+  const [showFreshResetPanel, setShowFreshResetPanel] = useState(false);
+  const [freshResetChecked, setFreshResetChecked] = useState(false);
+  const [freshResetPhrase, setFreshResetPhrase] = useState('');
+  const [freshResetting, setFreshResetting] = useState(false);
+  const [freshResetResult, setFreshResetResult] = useState(null);
 
   useEffect(() => {
     loadChefAccounts().catch(() => {});
@@ -792,7 +799,7 @@ export default function SettingsPage() {
 
         {waiterAccounts.length === 0 ? (
           <div style={{ fontSize: '0.88rem', color: 'var(--color-muted)' }}>
-            No Waiter accounts created yet. Create Waiter logins above so staff can sign in and scan table QR codes.
+            No Waiter accounts created yet. Create Waiter logins above so staff can sign in and manage dining tables &amp; orders.
           </div>
         ) : (
           <div className="data-table-wrap">
@@ -1153,6 +1160,139 @@ export default function SettingsPage() {
             </button>
           </form>
         </div>
+      </section>
+
+      {/* Fresh Business Setup & Data Reset */}
+      <section
+        className="card"
+        style={{
+          padding: '1.15rem 1.25rem',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '0.85rem',
+          border: '1px solid #fecaca',
+          background: '#fffbfb',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem' }}>
+          <div>
+            <strong style={{ color: '#991b1b', fontSize: '1rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <AlertTriangle size={18} /> Fresh Business Setup &amp; Data Reset
+            </strong>
+            <div style={{ fontSize: '0.82rem', color: 'var(--color-muted)', marginTop: 3 }}>
+              Safely back up and clear old sample/business data so you can enter your real restaurant products, categories, tables, and seats from scratch.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            onClick={() => {
+              setShowFreshResetPanel((v) => !v);
+              setFreshResetChecked(false);
+              setFreshResetPhrase('');
+            }}
+          >
+            {showFreshResetPanel ? 'Hide Reset Panel' : 'Start Fresh Business Setup...'}
+          </button>
+        </div>
+
+        {showFreshResetPanel ? (
+          <div
+            style={{
+              border: '1px solid #fca5a5',
+              borderRadius: 'var(--radius-sm)',
+              background: '#ffffff',
+              padding: '1rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.75rem',
+            }}
+          >
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem' }}>
+              <div style={{ background: '#fef2f2', padding: '0.75rem', borderRadius: 8, fontSize: '0.8rem' }}>
+                <strong style={{ color: '#991b1b' }}>Data that WILL be cleared:</strong>
+                <ul style={{ margin: '0.35rem 0 0 1.1rem', padding: 0, lineHeight: 1.55 }}>
+                  <li>All Products &amp; Categories</li>
+                  <li>Live, Pending, Completed &amp; Cancelled Orders</li>
+                  <li>Order History, Revenue &amp; Sales Stats</li>
+                  <li>Bill Groups, Table Sessions &amp; Table Configurations</li>
+                  <li>Customers, Coupons, Notifications &amp; Old QR Tokens</li>
+                </ul>
+              </div>
+              <div style={{ background: '#f0fdf4', padding: '0.75rem', borderRadius: 8, fontSize: '0.8rem' }}>
+                <strong style={{ color: '#166534' }}>Data that WILL be preserved:</strong>
+                <ul style={{ margin: '0.35rem 0 0 1.1rem', padding: 0, lineHeight: 1.55 }}>
+                  <li>Verified pre-reset MongoDB JSON Backup (taken first!)</li>
+                  <li>Admin, Chef &amp; Waiter Login Accounts</li>
+                  <li>Authentication &amp; JWT Configuration</li>
+                  <li>Restaurant Settings &amp; Audit Logs</li>
+                  <li>Sample auto-seeding disabled on future restarts</li>
+                </ul>
+              </div>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.85rem', fontWeight: 600 }}>
+              <input
+                type="checkbox"
+                checked={freshResetChecked}
+                onChange={(e) => setFreshResetChecked(e.target.checked)}
+              />
+              I understand a verified backup will be created first, and all listed business records will be cleared.
+            </label>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', alignItems: 'flex-end' }}>
+              <div style={{ flex: '1 1 260px' }}>
+                <label className="form-label" htmlFor="fresh-reset-phrase">
+                  Type <code>RESET BUSINESS DATA</code> to confirm
+                </label>
+                <input
+                  id="fresh-reset-phrase"
+                  type="text"
+                  className="input-field"
+                  placeholder="RESET BUSINESS DATA"
+                  value={freshResetPhrase}
+                  onChange={(e) => setFreshResetPhrase(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={
+                  freshResetting ||
+                  !freshResetChecked ||
+                  freshResetPhrase.trim().toUpperCase() !== 'RESET BUSINESS DATA'
+                }
+                onClick={async () => {
+                  setFreshResetting(true);
+                  try {
+                    const res = await runFreshBusinessReset(freshResetPhrase.trim());
+                    setFreshResetResult(res);
+                    setShowFreshResetPanel(false);
+                    setFreshResetChecked(false);
+                    setFreshResetPhrase('');
+                    await loadSystemDiagnostics();
+                  } catch (err) {
+                    showToast(err.message || 'Fresh business reset failed.', 'error');
+                  } finally {
+                    setFreshResetting(false);
+                  }
+                }}
+              >
+                <Trash2 size={15} /> {freshResetting ? 'Backing up & Resetting...' : 'Backup & Reset Business Data'}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {freshResetResult ? (
+          <div style={{ background: '#f0fdf4', border: '1px solid #86efac', borderRadius: 8, padding: '0.75rem', fontSize: '0.82rem' }}>
+            <strong style={{ color: '#166534' }}>Fresh Reset Complete</strong> — Backup verified:{' '}
+            <code>{freshResetResult.backup?.fileName}</code>. Post-reset counts:{' '}
+            {Object.entries(freshResetResult.countsAfter || {})
+              .map(([k, v]) => `${k}: ${v}`)
+              .join(', ')}
+          </div>
+        ) : null}
       </section>
     </div>
   );

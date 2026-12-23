@@ -113,12 +113,29 @@ export async function seedInitialDatabase() {
     }
   }
 
-  // 2. Default Restaurant Settings
-  await Setting.findOneAndUpdate(
-    { key: 'restaurant' },
-    { $setOnInsert: { key: 'restaurant' } },
-    { upsert: true }
-  );
+  // 2. Default Restaurant Settings & Seed Guard (fail-safe: never seed sample data if check fails)
+  let settingDoc = null;
+  try {
+    settingDoc = await Setting.findOneAndUpdate(
+      { key: 'restaurant' },
+      { $setOnInsert: { key: 'restaurant' } },
+      { upsert: true, new: true }
+    )
+      .select('key disableSampleSeed lastFreshResetAt')
+      .lean();
+  } catch (err) {
+    console.error('[Seed] Failed to verify Setting.disableSampleSeed; skipping sample seed for safety:', err.message);
+    return;
+  }
+
+  if (settingDoc?.disableSampleSeed === true) {
+    console.log(
+      `[Seed] Sample seeding SKIPPED: settings.disableSampleSeed=true (lastFreshResetAt=${settingDoc.lastFreshResetAt || 'configured'}).`
+    );
+    return;
+  }
+
+  console.log('[Seed] settings.disableSampleSeed is false — checking initial starter tables/catalog.');
 
   // 3. Tables 01 - 06 + Waiter & Customer QR tokens (created only if absent, never overwriting existing statuses)
   for (let num = 1; num <= TABLE_COUNT; num += 1) {

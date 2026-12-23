@@ -85,6 +85,19 @@ const settingSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    disableSampleSeed: {
+      type: Boolean,
+      default: false,
+    },
+    lastFreshResetAt: {
+      type: Date,
+      default: null,
+    },
+    lastFreshResetBy: {
+      type: String,
+      default: '',
+      trim: true,
+    },
   },
   { timestamps: true }
 );

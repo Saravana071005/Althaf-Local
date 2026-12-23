@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Users,
   Receipt,
-  ExternalLink,
   X,
   CheckCircle2,
   AlertTriangle,
@@ -10,6 +9,9 @@ import {
   Clock,
   RefreshCw,
   UserMinus,
+  Plus,
+  Edit3,
+  Trash2,
 } from 'lucide-react';
 import {
   TABLE_ENGAGEMENT_LABELS,
@@ -21,29 +23,54 @@ import {
   formatOrderTime,
   formatTableLabel,
 } from '../../../../shared/utils/formatters.js';
-import { buildTableDiningUrl, resolveCustomerDiningBaseUrl } from '../api/client';
-import QrCodeDisplay from '../components/QrCodeDisplay';
 import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadges';
 import { useAdmin } from '../context/AdminContext';
 
-function formatElapsedSince(isoDate, nowMs) {
+function formatElapsedHMS(isoDate, nowMs) {
   if (!isoDate) return '—';
   const start = Date.parse(isoDate);
   if (!Number.isFinite(start)) return '—';
   const totalSec = Math.max(0, Math.floor((nowMs - start) / 1000));
-  const mins = Math.floor(totalSec / 60);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return `${hrs}h ${remMins}m`;
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+function LiveSessionTimer({ startedAt }) {
+  const [tickMs, setTickMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!startedAt) return undefined;
+    setTickMs(Date.now());
+    const id = window.setInterval(() => setTickMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [startedAt]);
+
+  if (!startedAt) return null;
+  return (
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+        fontWeight: 700,
+        fontVariantNumeric: 'tabular-nums',
+        color: 'var(--brand-navy)',
+      }}
+    >
+      <Clock size={12} /> {formatElapsedHMS(startedAt, tickMs)}
+    </span>
+  );
 }
 
 export default function TableManagementPage() {
   const {
     tables,
     tableMonitoring,
-    customerQrCodes,
     loadTableMonitoring,
+    createTable,
+    updateTable,
+    deleteTable,
     assignTableWaiter,
     closeTableSession,
     settleReleasedSession,
@@ -52,7 +79,6 @@ export default function TableManagementPage() {
     moveTableSeat,
     payTableBillGroup,
     updateOrderStatus,
-    settings,
     setTableOccupancy,
     markOrderPaid,
     showToast,
@@ -72,19 +98,103 @@ export default function TableManagementPage() {
   const [creatingBg, setCreatingBg] = useState(false);
   const [payMethodByBgId, setPayMethodByBgId] = useState({});
   const [payingBgId, setPayingBgId] = useState('');
-  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Dynamic Table CRUD modal states
+  const [tableModalMode, setTableModalMode] = useState(''); // '' | 'create' | 'edit'
+  const [editingTableTarget, setEditingTableTarget] = useState(null);
+  const [tableForm, setTableForm] = useState({
+    tableNumber: '',
+    tableName: '',
+    seatCount: 4,
+    description: '',
+    isActive: true,
+  });
+  const [savingTableForm, setSavingTableForm] = useState(false);
+  const [deleteTargetTable, setDeleteTargetTable] = useState(null);
+  const [deletingTable, setDeletingTable] = useState(false);
+
+  const openCreateTableModal = () => {
+    const usedNums = new Set(monitoringList.map((t) => Number(t.tableNumber)));
+    let nextNum = 1;
+    while (usedNums.has(nextNum)) nextNum += 1;
+    setEditingTableTarget(null);
+    setTableForm({
+      tableNumber: String(nextNum),
+      tableName: '',
+      seatCount: 4,
+      description: '',
+      isActive: true,
+    });
+    setTableModalMode('create');
+  };
+
+  const openEditTableModal = (table, e) => {
+    if (e) e.stopPropagation();
+    setEditingTableTarget(table);
+    setTableForm({
+      tableNumber: String(table.tableNumber),
+      tableName: table.tableName || '',
+      seatCount: Number(table.seatCount || table.capacity || 4),
+      description: table.description || '',
+      isActive: table.isActive !== false,
+    });
+    setTableModalMode('edit');
+  };
+
+  const handleSaveTableForm = async (e) => {
+    e.preventDefault();
+    const num = Number(tableForm.tableNumber);
+    const seats = Number(tableForm.seatCount);
+    if (!Number.isInteger(num) || num < 1 || num > 999) {
+      showToast('Table number must be a whole number (1–999).', 'error');
+      return;
+    }
+    if (!Number.isInteger(seats) || seats < 1 || seats > 20) {
+      showToast('Seat count must be between 1 and 20.', 'error');
+      return;
+    }
+    setSavingTableForm(true);
+    try {
+      const payload = {
+        tableNumber: num,
+        tableName: tableForm.tableName.trim(),
+        seatCount: seats,
+        description: tableForm.description.trim(),
+        isActive: Boolean(tableForm.isActive),
+      };
+      if (tableModalMode === 'create') {
+        await createTable(payload);
+      } else if (editingTableTarget) {
+        await updateTable(editingTableTarget._id || editingTableTarget.tableNumber, payload);
+      }
+      setTableModalMode('');
+      setEditingTableTarget(null);
+    } catch (err) {
+      showToast(err.message || 'Failed to save table.', 'error');
+    } finally {
+      setSavingTableForm(false);
+    }
+  };
+
+  const handleConfirmDeleteTable = async () => {
+    if (!deleteTargetTable) return;
+    setDeletingTable(true);
+    try {
+      await deleteTable(deleteTargetTable._id || deleteTargetTable.tableNumber);
+      if (selectedNum === deleteTargetTable.tableNumber) {
+        setSelectedNum(null);
+      }
+      setDeleteTargetTable(null);
+    } catch (err) {
+      showToast(err.message || 'Failed to delete table.', 'error');
+    } finally {
+      setDeletingTable(false);
+    }
+  };
 
   useEffect(() => {
     loadTableMonitoring().catch(() => {});
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
-    return () => window.clearInterval(timer);
   }, [loadTableMonitoring]);
-
-  const {
-    baseDiningUrl,
-    isValid: hasValidDiningUrl,
-    errorMessage: diningUrlError,
-  } = resolveCustomerDiningBaseUrl(settings);
 
   const monitoringList = tableMonitoring?.tables?.length ? tableMonitoring.tables : tables;
   const activeWaiters = (tableMonitoring?.waiters || []).filter((w) => w.isActive !== false);
@@ -166,14 +276,21 @@ export default function TableManagementPage() {
             Live Table Monitoring &amp; Waiter Assignment Center
           </strong>
           <div style={{ fontSize: '0.84rem', color: 'var(--color-muted)' }}>
-            Real-time view of QR-scanned Waiter assignments, engagement durations, active items,
-            kitchen progress, and billing release across all 6 tables.
+            Real-time view of active table sessions, Waiter assignments, server-backed elapsed timers,
+            bill groups, kitchen progress, and billing release across your configured restaurant tables.
           </div>
         </div>
         <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
           <span className="badge badge-available">Available</span>
           <span className="badge badge-gold">Waiter Assigned</span>
           <span className="badge badge-burgundy">Order / Bill Active</span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={openCreateTableModal}
+          >
+            <Plus size={14} /> Add Table
+          </button>
           <button
             type="button"
             className="btn btn-outline btn-sm"
@@ -184,24 +301,28 @@ export default function TableManagementPage() {
         </div>
       </div>
 
-      {!hasValidDiningUrl ? (
+      {monitoringList.length === 0 ? (
         <div
-          role="alert"
           className="card"
           style={{
-            padding: '0.9rem 1.1rem',
-            background: 'var(--status-unavailable-bg)',
-            borderColor: 'var(--status-unavailable-border)',
-            color: 'var(--status-unavailable-text)',
+            padding: '2.2rem 1.5rem',
+            textAlign: 'center',
             display: 'flex',
+            flexDirection: 'column',
             alignItems: 'center',
-            gap: 8,
-            fontSize: '0.88rem',
-            fontWeight: 600,
+            gap: '0.75rem',
           }}
         >
-          <AlertTriangle size={17} style={{ flexShrink: 0 }} />
-          <span>{diningUrlError}</span>
+          <strong style={{ fontSize: '1.05rem', color: 'var(--color-burgundy-dark)' }}>
+            No Dining Tables Configured Yet
+          </strong>
+          <div style={{ fontSize: '0.86rem', color: 'var(--color-muted)', maxWidth: 440 }}>
+            Add your actual restaurant tables and seat counts. Active tables will sync automatically
+            to the Waiter APK.
+          </div>
+          <button type="button" className="btn btn-primary" onClick={openCreateTableModal}>
+            <Plus size={15} /> Add Your First Table
+          </button>
         </div>
       ) : null}
 
@@ -217,6 +338,18 @@ export default function TableManagementPage() {
             table.engagementStatus || table.effectiveStatus || TABLE_ENGAGEMENT_STATUS.AVAILABLE;
           const activeProds = table.activeProducts || [];
           const kb = table.kitchenBreakdown || {};
+          const isOccupied =
+            table.currentStatus !== 'AVAILABLE' ||
+            Boolean(table.currentSession) ||
+            (table.activeOrders?.length || 0) > 0;
+          const sessionStartedAt = isOccupied
+            ? table.currentSession?.startedAt ||
+              table.currentSession?.openedAt ||
+              table.sessionStartedAt ||
+              table.engagedAt ||
+              null
+            : null;
+          const orderCodes = (table.activeOrders || []).map((o) => o.orderCode).filter(Boolean);
 
           return (
             <article
@@ -234,7 +367,7 @@ export default function TableManagementPage() {
                 }`,
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                 <div>
                   <h2
                     style={{
@@ -244,7 +377,7 @@ export default function TableManagementPage() {
                       color: 'var(--color-burgundy-dark)',
                     }}
                   >
-                    {formatTableLabel(table.tableNumber)}
+                    {table.tableName ? `${table.tableName} (#${table.tableNumber})` : formatTableLabel(table.tableNumber)}
                   </h2>
                   <div
                     style={{
@@ -253,15 +386,41 @@ export default function TableManagementPage() {
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 4,
+                      flexWrap: 'wrap',
                     }}
                   >
                     <Users size={13} /> {table.capacity} Seats
-                    {table.publicRefCode ? ` • Ref ${table.publicRefCode}` : ''}
+                    {table.isActive === false ? (
+                      <span className="badge badge-unavailable" style={{ marginLeft: 4 }}>Inactive</span>
+                    ) : null}
                   </div>
                 </div>
-                <span className={`badge ${engagementBadgeCls(engStatus)}`}>
-                  {TABLE_ENGAGEMENT_LABELS[engStatus] || engStatus}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    title="Edit Table"
+                    onClick={(e) => openEditTableModal(table, e)}
+                    style={{ padding: '4px 7px' }}
+                  >
+                    <Edit3 size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    title="Delete Table"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDeleteTargetTable(table);
+                    }}
+                    style={{ padding: '4px 7px' }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                  <span className={`badge ${engagementBadgeCls(engStatus)}`}>
+                    {TABLE_ENGAGEMENT_LABELS[engStatus] || engStatus}
+                  </span>
+                </div>
               </div>
 
               {/* Assigned Waiter & Engagement Time */}
@@ -287,26 +446,19 @@ export default function TableManagementPage() {
                       <span style={{ color: 'var(--color-muted)' }}>No waiter assigned</span>
                     )}
                   </span>
-                  {table.engagedAt ? (
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        fontWeight: 700,
-                        color: 'var(--brand-navy)',
-                      }}
-                    >
-                      <Clock size={12} /> {formatElapsedSince(table.engagedAt, nowMs)}
-                    </span>
-                  ) : null}
+                  {sessionStartedAt ? <LiveSessionTimer startedAt={sessionStartedAt} /> : null}
                 </div>
 
-                {table.waiterScannedAt ? (
+                {isOccupied && sessionStartedAt ? (
                   <div style={{ fontSize: '0.76rem', color: 'var(--color-muted)' }}>
-                    QR Scanned: {formatOrderTime(table.waiterScannedAt)}
+                    Started: {formatOrderTime(sessionStartedAt)}
+                    {table.currentSession?.sessionCode ? ` • Session ${table.currentSession.sessionCode}` : ''}
                   </div>
-                ) : null}
+                ) : (
+                  <div style={{ fontSize: '0.76rem', color: 'var(--color-muted)' }}>
+                    Status: AVAILABLE • No active session
+                  </div>
+                )}
               </div>
 
               {/* Active Orders & Products Summary */}
@@ -321,7 +473,7 @@ export default function TableManagementPage() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                   <span>
                     Active Orders: <strong>{table.activeOrders?.length || table.orderCount || 0}</strong>
-                    {table.currentSession?.sessionCode ? ` • ${table.currentSession.sessionCode}` : ''}
+                    {orderCodes.length > 0 ? ` • ${orderCodes.join(', ')}` : ''}
                   </span>
                   <strong style={{ color: 'var(--color-burgundy)' }}>
                     {formatCurrency(table.totalActiveAmount || 0)}
@@ -604,8 +756,8 @@ export default function TableManagementPage() {
                         ? `${selectedMonitored.assignedWaiter.name} (${selectedMonitored.assignedWaiter.waiterId})`
                         : 'Unassigned'}
                     </strong>
-                    {selectedMonitored.waiterScannedAt
-                      ? ` • Scanned ${formatOrderTime(selectedMonitored.waiterScannedAt)}`
+                    {selectedMonitored.currentSession?.startedAt || selectedMonitored.engagedAt
+                      ? ` • Session Started ${formatOrderTime(selectedMonitored.currentSession?.startedAt || selectedMonitored.engagedAt)}`
                       : ''}
                   </div>
                   <select
@@ -644,7 +796,7 @@ export default function TableManagementPage() {
                 </div>
               </div>
 
-              {/* Customer QR Info + Manual Status */}
+              {/* Manual Table Occupancy Toggle (when idle) */}
               <div
                 style={{
                   display: 'flex',
@@ -658,82 +810,19 @@ export default function TableManagementPage() {
                   border: '1px solid var(--color-border)',
                 }}
               >
-                {(() => {
-                  const custQr = (customerQrCodes || []).find(
-                    (c) => Number(c.tableNumber) === Number(selectedMonitored.tableNumber)
-                  );
-                  const custStatus = custQr?.status || selectedMonitored.customerQrStatus || 'ACTIVE';
-                  const custActive = custStatus === 'ACTIVE';
-                  const custUrl = hasValidDiningUrl
-                    ? custQr?.qrValue || buildTableDiningUrl(baseDiningUrl, selectedMonitored.tableNumber)
-                    : '';
-
-                  return (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.9rem' }}>
-                      {custActive ? (
-                        <QrCodeDisplay
-                          value={custUrl}
-                          size={84}
-                          alt={`${formatTableLabel(selectedMonitored.tableNumber)} QR`}
-                          requirePublicUrl
-                        />
-                      ) : (
-                        <div
-                          style={{
-                            width: 84,
-                            height: 84,
-                            borderRadius: 10,
-                            border: '1px dashed var(--status-unavailable-border)',
-                            background: 'var(--status-unavailable-bg)',
-                            color: 'var(--status-unavailable-text)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            textAlign: 'center',
-                            fontSize: '0.72rem',
-                            fontWeight: 700,
-                            padding: 6,
-                          }}
-                        >
-                          {custStatus === 'DISABLED' ? 'Disabled' : custStatus === 'REVOKED' ? 'Revoked' : 'Not Generated'}
-                        </div>
-                      )}
-                      <div>
-                        <div style={{ fontWeight: 700, color: 'var(--color-burgundy-dark)' }}>
-                          Customer Dining QR URL (Dining Ordering){' '}
-                          <span className={`badge ${custActive ? 'badge-available' : custStatus === 'DISABLED' ? 'badge-limited' : 'badge-unavailable'}`} style={{ marginLeft: 4 }}>
-                            {custActive ? 'Active' : custStatus === 'DISABLED' ? 'Disabled' : custStatus === 'REVOKED' ? 'Revoked' : 'Not Generated'}
-                          </span>
-                        </div>
-                        {hasValidDiningUrl && custActive ? (
-                          <>
-                            <code style={{ fontSize: '0.78rem', color: 'var(--color-burgundy)', wordBreak: 'break-all' }}>
-                              {custUrl}
-                            </code>
-                            <div style={{ marginTop: 6 }}>
-                              <a
-                                href={custUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="btn btn-outline btn-sm"
-                              >
-                                Open Dining Menu <ExternalLink size={13} />
-                              </a>
-                            </div>
-                          </>
-                        ) : !hasValidDiningUrl ? (
-                          <div style={{ fontSize: '0.8rem', color: 'var(--status-unavailable-text)', marginTop: 4 }}>
-                            Set <code>VITE_ORDERING_APP_URL</code> to enable production Customer QR links.
-                          </div>
-                        ) : (
-                          <div style={{ fontSize: '0.8rem', color: 'var(--color-muted)', marginTop: 4 }}>
-                            Manage or reactivate this table&apos;s Customer QR in QR Management.
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
+                <div style={{ fontSize: '0.82rem', color: 'var(--color-muted)' }}>
+                  <strong style={{ color: 'var(--color-burgundy-dark)', display: 'block' }}>
+                    Table Status Control
+                  </strong>
+                  Session ID:{' '}
+                  <code>{selectedMonitored.currentSession?.sessionCode || 'None (Available)'}</code>
+                  {selectedMonitored.currentSession?.startedAt ? (
+                    <span>
+                      {' '}
+                      • Running: <LiveSessionTimer startedAt={selectedMonitored.currentSession.startedAt} />
+                    </span>
+                  ) : null}
+                </div>
 
                 <div>
                   <div style={{ fontSize: '0.78rem', color: 'var(--color-muted)', marginBottom: 4 }}>
@@ -1248,6 +1337,147 @@ export default function TableManagementPage() {
                     ))}
                   </div>
                 )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Add / Edit Table Modal */}
+      {tableModalMode ? (
+        <div className="modal-backdrop" onClick={() => !savingTableForm && setTableModalMode('')}>
+          <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <strong>
+                {tableModalMode === 'create'
+                  ? 'Add Dining Table'
+                  : `Edit Table ${editingTableTarget?.tableNumber ?? ''}`}
+              </strong>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={savingTableForm}
+                onClick={() => setTableModalMode('')}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveTableForm} className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+              <div>
+                <label className="form-label" htmlFor="tbl-num-input">Table Number *</label>
+                <input
+                  id="tbl-num-input"
+                  type="number"
+                  min={1}
+                  max={999}
+                  required
+                  className="input-field"
+                  value={tableForm.tableNumber}
+                  onChange={(e) => setTableForm((f) => ({ ...f, tableNumber: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label className="form-label" htmlFor="tbl-name-input">Table Name (Optional)</label>
+                <input
+                  id="tbl-name-input"
+                  type="text"
+                  className="input-field"
+                  placeholder="e.g. Family Booth 1, Window Table"
+                  value={tableForm.tableName}
+                  onChange={(e) => setTableForm((f) => ({ ...f, tableName: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label className="form-label" htmlFor="tbl-seats-input">Seat Count (1–20) *</label>
+                <input
+                  id="tbl-seats-input"
+                  type="number"
+                  min={1}
+                  max={20}
+                  required
+                  className="input-field"
+                  value={tableForm.seatCount}
+                  onChange={(e) => setTableForm((f) => ({ ...f, seatCount: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label className="form-label" htmlFor="tbl-desc-input">Description / Area (Optional)</label>
+                <input
+                  id="tbl-desc-input"
+                  type="text"
+                  className="input-field"
+                  placeholder="e.g. Ground floor near AC"
+                  value={tableForm.description}
+                  onChange={(e) => setTableForm((f) => ({ ...f, description: e.target.value }))}
+                />
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.88rem', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(tableForm.isActive)}
+                  onChange={(e) => setTableForm((f) => ({ ...f, isActive: e.target.checked }))}
+                />
+                Table is Active (visible in Waiter APK)
+              </label>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.25rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={savingTableForm}
+                  onClick={() => setTableModalMode('')}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingTableForm}>
+                  {savingTableForm ? 'Saving...' : tableModalMode === 'create' ? 'Create Table' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Delete Table Confirmation Modal */}
+      {deleteTargetTable ? (
+        <div className="modal-backdrop" onClick={() => !deletingTable && setDeleteTargetTable(null)}>
+          <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <strong style={{ color: 'var(--status-unavailable-text)' }}>
+                Delete Table {deleteTargetTable.tableNumber}?
+              </strong>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={deletingTable}
+                onClick={() => setDeleteTargetTable(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              <p style={{ margin: 0, fontSize: '0.9rem', lineHeight: 1.5 }}>
+                This removes <strong>{deleteTargetTable.tableName || `Table ${deleteTargetTable.tableNumber}`}</strong> from active table configurations.
+              </p>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--color-muted)' }}>
+                Safety rules: Deletion is blocked if the table has an active session, active orders, or unpaid bills. All historical orders and billing records remain preserved.
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.35rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={deletingTable}
+                  onClick={() => setDeleteTargetTable(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={deletingTable}
+                  onClick={handleConfirmDeleteTable}
+                >
+                  {deletingTable ? 'Deleting...' : 'Confirm Delete'}
+                </button>
               </div>
             </div>
           </div>

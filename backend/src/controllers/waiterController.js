@@ -263,8 +263,17 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
         createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
       };
 
+  const { businessDate, timezone } = await getRestaurantBusinessContext();
+  // Start of today's restaurant day (approx UTC window fallback adjusted by timezone offset)
+  const tzOffsetNow = new Date(
+    new Date().toLocaleString('en-US', { timeZone: timezone || 'Asia/Kolkata' })
+  );
+  const offsetDeltaMs = Date.now() - tzOffsetNow.getTime();
+  const midnightLocal = new Date(tzOffsetNow);
+  midnightLocal.setHours(0, 0, 0, 0);
+  const todayStartUtc = new Date(midnightLocal.getTime() + offsetDeltaMs);
+
   const [
-    { businessDate, timezone },
     servingDelayThresholdMinutes,
     authorizedTodaySet,
     payload,
@@ -272,9 +281,8 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
     notifications,
     myRecentOrders,
   ] = await Promise.all([
-    getRestaurantBusinessContext(),
     getServingDelayThresholdMinutes(),
-    isAdmin ? Promise.resolve(new Set([1, 2, 3, 4, 5, 6])) : listAuthorizedTablesTodayMap(req.user.id),
+    isAdmin ? Promise.resolve(new Set()) : listAuthorizedTablesTodayMap(req.user.id),
     buildMonitoringPayload({
       includeWaiters: false,
       includeQrTokens: false,
@@ -283,6 +291,7 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
     measureDbCall(() =>
       Order.countDocuments({
         orderStatus: { $in: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] },
+        createdAt: { $gte: todayStartUtc },
       })
     ),
     listScopedNotifications({ user: req.user, includeResolved: false, runSweep: false }).catch(
@@ -299,11 +308,13 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
     ),
   ]);
 
-  const tables = payload.tables.map((tbl) => {
-    const isDirectlyAssigned =
-      tbl.assignedWaiter && String(tbl.assignedWaiter._id) === String(req.user.id);
-    const isUnlockedIdle =
-      !tbl.assignedWaiter && authorizedTodaySet.has(Number(tbl.tableNumber));
+  const tables = payload.tables
+    .filter((tbl) => tbl.isActive !== false)
+    .map((tbl) => {
+      const isDirectlyAssigned =
+        tbl.assignedWaiter && String(tbl.assignedWaiter._id) === String(req.user.id);
+      const isUnlockedIdle =
+        isAdmin || (!tbl.assignedWaiter && authorizedTodaySet.has(Number(tbl.tableNumber)));
     const isMine = Boolean(isDirectlyAssigned || isUnlockedIdle);
     const isAuthorizedToday = Boolean(isAdmin || isDirectlyAssigned || authorizedTodaySet.has(Number(tbl.tableNumber)));
 
@@ -332,10 +343,18 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
       };
     }
 
-    // Strict least privilege: unassigned waiters never receive active orders, customer info, or active product details for other waiters' tables
+    // Non-PII operational summary for all 6 Waiter Home cards (no customer phone/address exposed)
+    const primaryOrder = (tbl.activeOrders || [])[0] || null;
+    const activeGroupLabels = (tbl.billGroups || [])
+      .filter((bg) => bg.status === 'ACTIVE' || bg.status === 'PAYMENT_PENDING')
+      .map((bg) => bg.groupName)
+      .filter(Boolean);
     return {
       _id: tbl._id,
       tableNumber: tbl.tableNumber,
+      tableName: tbl.tableName || '',
+      description: tbl.description || '',
+      isActive: tbl.isActive !== false,
       capacity: tbl.capacity,
       seatCount: tbl.seatCount || tbl.capacity || 4,
       occupiedSeatsCount: (tbl.seats || []).filter((s) => s.status === 'OCCUPIED').length,
@@ -349,9 +368,13 @@ export const listWaiterTables = asyncHandler(async (req, res) => {
             name: tbl.assignedWaiter.name,
           }
         : null,
-      waiterScannedAt: tbl.waiterScannedAt,
-      engagedAt: tbl.engagedAt,
+      sessionStartedAt: tbl.sessionStartedAt || null,
+      engagedAt: tbl.engagedAt || null,
       orderCount: tbl.orderCount,
+      activeOrders: [],
+      primaryOrderCode: primaryOrder?.orderCode || '',
+      primaryGroupLabel:
+        activeGroupLabels[0] || primaryOrder?.billGroupName || '',
       isAssignedToMe: false,
       isAuthorizedToday,
     };
@@ -704,7 +727,7 @@ export const cancelWaiterOrder = asyncHandler(async (req, res) => {
 
   const isAdmin = req.user.role === 'ADMIN';
 
-  const { updatedDoc, releasedCoupon, rawTable, rawCustomerId, txResolvedAlerts = [] } = await withMongoTransaction(
+  const { updatedDoc, releasedCoupon, rawTable, rawCustomerId, releasedTable = false, txResolvedAlerts = [] } = await withMongoTransaction(
     async (session) => {
       const opts = session ? { session } : {};
       const orderDoc = await findOrderDocByParam(req.params.id, session);
@@ -796,11 +819,7 @@ export const cancelWaiterOrder = asyncHandler(async (req, res) => {
       if (orderDoc.billGroup) {
         await recalculateBillGroupTotals(orderDoc.billGroup, { session });
       }
-      if (orderDoc.tableSession) {
-        await syncTableStateDoc(orderDoc.tableNumber, { actor: req.user, session });
-      } else {
-        await syncTableStateDoc(orderDoc.tableNumber, { actor: req.user, session });
-      }
+      const syncRes = await syncTableStateDoc(orderDoc.tableNumber, { actor: req.user, session });
 
       await recordAuditLog(
         {
@@ -823,6 +842,7 @@ export const cancelWaiterOrder = asyncHandler(async (req, res) => {
         releasedCoupon: released,
         rawTable: orderDoc.tableNumber,
         rawCustomerId: orderDoc.customer ? String(orderDoc.customer) : null,
+        releasedTable: Boolean(syncRes?.releasedAssignment),
         txResolvedAlerts: resolvedAlerts,
       };
     }
@@ -842,14 +862,27 @@ export const cancelWaiterOrder = asyncHandler(async (req, res) => {
     emitRoleEvent(['ADMIN'], 'customers:updated', { customerId: rawCustomerId });
   }
 
-  await invalidateOperationalCaches();
+  await invalidateOperationalCaches({ includeWaiterAccess: Boolean(releasedTable) });
   syncOrderRealtimeEvents(updatedDoc);
   emitRealtimeEvent('table:updated', { tableNumber: rawTable });
-  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', { tableNumber: rawTable });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber: rawTable,
+    sessionClosed: Boolean(releasedTable),
+  });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:session:updated', {
+    tableNumber: rawTable,
+    sessionClosed: Boolean(releasedTable),
+  });
   if (updatedDoc.assignedWaiter) {
     emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:order:cancelled', {
       order: sanitizeOrderForWaiter(updatedDoc),
     });
+    if (releasedTable) {
+      emitWaiterEvent(updatedDoc.assignedWaiter, 'waiter:table:closed', {
+        tableNumber: rawTable,
+        orderCode: updatedDoc.orderCode,
+      });
+    }
   }
 
   return sendSuccess(

@@ -3,6 +3,8 @@ import {
   assignOrReleaseTableWaiter,
   closeTableSessionByAdmin,
   createAdminBillGroup,
+  createTable,
+  deleteTable,
   generateCustomerQrCodeForTable,
   generateWaiterQrCodeForTable,
   getReleasedPendingSessions,
@@ -17,6 +19,7 @@ import {
   revokeWaiterQrCodeForTable,
   settleReleasedTableSession,
   updateCustomerQrCodeStatusForTable,
+  updateTable,
   updateTableOccupancy,
   updateTableSeatCount,
   updateWaiterQrCodeStatusForTable,
@@ -51,7 +54,10 @@ router.post('/:id/close-session', requireAuth, requireAdminOnly, closeTableSessi
 
 // Protected Table CRUD (closed previous public PII leak on GET /api/tables)
 router.get('/', requireAuth, requireAdminOnly, listTables);
+router.post('/', requireAuth, requireAdminOnly, createTable);
 router.get('/:id', requireAuth, requireAdminOnly, getTableById);
+router.put('/:id', requireAuth, requireAdminOnly, updateTable);
+router.delete('/:id', requireAuth, requireAdminOnly, deleteTable);
 router.patch('/:id/occupancy', requireAuth, requireAdminOnly, updateTableOccupancy);
 
 export default router;

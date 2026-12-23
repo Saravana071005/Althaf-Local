@@ -1,10 +1,20 @@
 import mongoose from 'mongoose';
 import { ORDER_STATUS } from '../constants/orderStatus.js';
 import { PAYMENT_STATUS } from '../constants/payment.js';
-import { TABLE_OCCUPANCY } from '../constants/tables.js';
+import {
+  BILL_GROUP_STATUS,
+  TABLE_OCCUPANCY,
+  TABLE_SESSION_STATUS,
+} from '../constants/tables.js';
+import { BillGroup } from '../models/BillGroup.js';
+import { CustomerQrToken } from '../models/CustomerQrToken.js';
 import { Order } from '../models/Order.js';
 import { Table } from '../models/Table.js';
+import { TableAssignment } from '../models/TableAssignment.js';
+import { TableDailyAccess } from '../models/TableDailyAccess.js';
 import { TableQrToken } from '../models/TableQrToken.js';
+import { TableSession } from '../models/TableSession.js';
+import { recordAuditLog } from '../services/auditService.js';
 import { cacheGetJson, cacheSetJson } from '../config/redis.js';
 import { measureDbCall } from '../middleware/perfMiddleware.js';
 import { invalidateOperationalCaches } from '../services/catalogCacheService.js';
@@ -44,7 +54,11 @@ function formatTableDoc(doc) {
   return {
     _id: String(doc._id),
     tableNumber: Number(doc.tableNumber),
+    tableName: doc.tableName || '',
+    description: doc.description || '',
+    isActive: doc.isActive !== false,
     capacity: Number(doc.capacity || 4),
+    seatCount: Number(doc.capacity || 4),
     currentStatus: doc.currentStatus || doc.occupancyStatus || TABLE_OCCUPANCY.AVAILABLE,
     currentSessionId: doc.currentSessionId ? String(doc.currentSessionId) : null,
     occupancyStatus: doc.occupancyStatus || TABLE_OCCUPANCY.AVAILABLE,
@@ -160,6 +174,278 @@ export const getTableById = asyncHandler(async (req, res) => {
     .lean();
 
   return sendSuccess(res, enrichTableRecord(tblDto, orderDocs));
+});
+
+export const createTable = asyncHandler(async (req, res) => {
+  const {
+    tableNumber,
+    tableName = '',
+    seatCount,
+    capacity,
+    description = '',
+    isActive = true,
+  } = req.body || {};
+
+  const parsedNum = Number(tableNumber);
+  if (!Number.isInteger(parsedNum) || parsedNum < 1 || parsedNum > 999) {
+    return sendError(res, 'Table number must be a whole number between 1 and 999.', 400);
+  }
+
+  const parsedSeats = Number(seatCount ?? capacity ?? 4);
+  if (!Number.isInteger(parsedSeats) || parsedSeats < 1 || parsedSeats > 20) {
+    return sendError(res, 'Seat count must be a whole number between 1 and 20.', 400);
+  }
+
+  const cleanName = String(tableName || '').trim();
+  const cleanDesc = String(description || '').trim();
+
+  const existingNum = await Table.findOne({ tableNumber: parsedNum }).select('_id').lean();
+  if (existingNum) {
+    return sendError(res, `Table ${parsedNum} already exists.`, 409);
+  }
+
+  if (cleanName) {
+    const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const existingName = await Table.findOne({
+      tableName: { $regex: new RegExp(`^${escaped}$`, 'i') },
+    })
+      .select('_id tableNumber')
+      .lean();
+    if (existingName) {
+      return sendError(
+        res,
+        `Table name "${cleanName}" is already used by Table ${existingName.tableNumber}.`,
+        409
+      );
+    }
+  }
+
+  const doc = await Table.create({
+    tableNumber: parsedNum,
+    tableName: cleanName,
+    description: cleanDesc,
+    capacity: parsedSeats,
+    isActive: Boolean(isActive),
+    occupancyStatus: TABLE_OCCUPANCY.AVAILABLE,
+    qrPath: `/order?table=${parsedNum}`,
+  });
+
+  await recordAuditLog({
+    actor: req.user,
+    action: 'TABLE_CREATED',
+    entityType: 'TABLE',
+    entityId: String(doc._id),
+    summary: `Admin "${req.user?.adminId || 'ADMIN'}" created Table ${parsedNum}${cleanName ? ` (${cleanName})` : ''} with ${parsedSeats} seats`,
+    metadata: { tableNumber: parsedNum, tableName: cleanName, seatCount: parsedSeats, isActive: doc.isActive },
+  });
+
+  await invalidateOperationalCaches();
+  emitRealtimeEvent('table:updated', { tableNumber: parsedNum });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', { tableNumber: parsedNum });
+
+  return sendSuccess(res, formatTableDoc(doc), `Table ${parsedNum} created.`, 201);
+});
+
+export const updateTable = asyncHandler(async (req, res) => {
+  const tableDoc = await findTableByParam(req.params.id);
+  if (!tableDoc) {
+    return sendError(res, 'Table not found.', 404);
+  }
+
+  const { tableNumber, tableName, seatCount, capacity, description, isActive } = req.body || {};
+  const oldNum = Number(tableDoc.tableNumber);
+
+  const activeSession = await TableSession.findOne({
+    tableNumber: oldNum,
+    status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
+  });
+
+  if (tableNumber !== undefined && tableNumber !== null && tableNumber !== '') {
+    const nextNum = Number(tableNumber);
+    if (!Number.isInteger(nextNum) || nextNum < 1 || nextNum > 999) {
+      return sendError(res, 'Table number must be a whole number between 1 and 999.', 400);
+    }
+    if (nextNum !== oldNum) {
+      if (activeSession) {
+        return sendError(
+          res,
+          `Cannot change Table ${oldNum} number while it has an active session.`,
+          409
+        );
+      }
+      const dup = await Table.findOne({ tableNumber: nextNum, _id: { $ne: tableDoc._id } })
+        .select('_id')
+        .lean();
+      if (dup) {
+        return sendError(res, `Table ${nextNum} already exists.`, 409);
+      }
+      tableDoc.tableNumber = nextNum;
+      tableDoc.qrPath = `/order?table=${nextNum}`;
+    }
+  }
+
+  if (tableName !== undefined) {
+    const cleanName = String(tableName || '').trim();
+    if (cleanName) {
+      const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const dupName = await Table.findOne({
+        _id: { $ne: tableDoc._id },
+        tableName: { $regex: new RegExp(`^${escaped}$`, 'i') },
+      })
+        .select('_id tableNumber')
+        .lean();
+      if (dupName) {
+        return sendError(
+          res,
+          `Table name "${cleanName}" is already used by Table ${dupName.tableNumber}.`,
+          409
+        );
+      }
+    }
+    tableDoc.tableName = cleanName;
+  }
+
+  if (description !== undefined) {
+    tableDoc.description = String(description || '').trim();
+  }
+
+  if (seatCount !== undefined || capacity !== undefined) {
+    const parsedSeats = Number(seatCount ?? capacity);
+    if (!Number.isInteger(parsedSeats) || parsedSeats < 1 || parsedSeats > 20) {
+      return sendError(res, 'Seat count must be a whole number between 1 and 20.', 400);
+    }
+    if (activeSession) {
+      const openGroups = await BillGroup.find({
+        sessionId: activeSession._id,
+        status: { $in: [BILL_GROUP_STATUS.ACTIVE, BILL_GROUP_STATUS.PAYMENT_PENDING] },
+      })
+        .select('seatIds')
+        .lean();
+      let highestOccupied = 0;
+      for (const g of openGroups) {
+        for (const s of g.seatIds || []) {
+          const n = Number(String(s || '').replace(/\D+/g, ''));
+          if (Number.isInteger(n) && n > highestOccupied) highestOccupied = n;
+        }
+      }
+      if (parsedSeats < highestOccupied) {
+        return sendError(
+          res,
+          `Cannot reduce seats to ${parsedSeats} while Seat ${highestOccupied} is occupied by an active bill group.`,
+          409
+        );
+      }
+      activeSession.seatCount = parsedSeats;
+      await activeSession.save();
+    }
+    tableDoc.capacity = parsedSeats;
+  }
+
+  if (isActive !== undefined) {
+    const nextActive = Boolean(isActive);
+    if (!nextActive && activeSession) {
+      return sendError(
+        res,
+        `Cannot deactivate Table ${oldNum} while it has an active session or unpaid order.`,
+        409
+      );
+    }
+    tableDoc.isActive = nextActive;
+  }
+
+  await tableDoc.save();
+
+  await recordAuditLog({
+    actor: req.user,
+    action: 'TABLE_UPDATED',
+    entityType: 'TABLE',
+    entityId: String(tableDoc._id),
+    summary: `Admin "${req.user?.adminId || 'ADMIN'}" updated Table ${tableDoc.tableNumber}`,
+    metadata: {
+      tableNumber: tableDoc.tableNumber,
+      tableName: tableDoc.tableName,
+      seatCount: tableDoc.capacity,
+      isActive: tableDoc.isActive,
+    },
+  });
+
+  await invalidateOperationalCaches();
+  emitRealtimeEvent('table:updated', { tableNumber: tableDoc.tableNumber });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber: tableDoc.tableNumber,
+  });
+
+  return sendSuccess(res, formatTableDoc(tableDoc), `Table ${tableDoc.tableNumber} updated.`);
+});
+
+export const deleteTable = asyncHandler(async (req, res) => {
+  const tableDoc = await findTableByParam(req.params.id);
+  if (!tableDoc) {
+    return sendError(res, 'Table not found.', 404);
+  }
+
+  const tblNum = Number(tableDoc.tableNumber);
+
+  const [activeSession, openOrdersCount, unpaidGroupCount] = await Promise.all([
+    TableSession.findOne({
+      tableNumber: tblNum,
+      status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
+    })
+      .select('_id sessionCode')
+      .lean(),
+    Order.countDocuments({
+      tableNumber: tblNum,
+      sessionClosedAt: null,
+      orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
+      $or: [
+        { orderStatus: { $ne: ORDER_STATUS.SERVED } },
+        { paymentStatus: PAYMENT_STATUS.PENDING },
+      ],
+    }),
+    BillGroup.countDocuments({
+      tableNumber: tblNum,
+      status: { $in: [BILL_GROUP_STATUS.ACTIVE, BILL_GROUP_STATUS.PAYMENT_PENDING] },
+    }),
+  ]);
+
+  if (activeSession || openOrdersCount > 0 || unpaidGroupCount > 0) {
+    return sendError(
+      res,
+      `Cannot delete Table ${tblNum} while it has an active session, active orders, or unpaid bills.`,
+      409
+    );
+  }
+
+  // Delete table configuration & table-access/QR artifacts ONLY; preserve historical orders & billing records
+  await Promise.all([
+    Table.deleteOne({ _id: tableDoc._id }),
+    TableAssignment.deleteMany({ table: tableDoc._id }),
+    TableDailyAccess.deleteMany({ table: tableDoc._id }),
+    TableQrToken.deleteMany({ table: tableDoc._id }),
+    CustomerQrToken.deleteMany({ table: tableDoc._id }),
+  ]);
+
+  await recordAuditLog({
+    actor: req.user,
+    action: 'TABLE_DELETED',
+    entityType: 'TABLE',
+    entityId: String(tableDoc._id),
+    summary: `Admin "${req.user?.adminId || 'ADMIN'}" deleted Table ${tblNum} (historical orders preserved)`,
+    metadata: { tableNumber: tblNum, tableName: tableDoc.tableName || '' },
+  });
+
+  await invalidateOperationalCaches();
+  emitRealtimeEvent('table:updated', { tableNumber: tblNum, deleted: true });
+  emitRoleEvent(['ADMIN', 'WAITER'], 'table:monitoring:updated', {
+    tableNumber: tblNum,
+    deleted: true,
+  });
+
+  return sendSuccess(
+    res,
+    { tableNumber: tblNum, deletedId: String(tableDoc._id) },
+    `Table ${tblNum} deleted. Historical orders and billing records remain preserved.`
+  );
 });
 
 export const updateTableOccupancy = asyncHandler(async (req, res) => {

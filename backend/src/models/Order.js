@@ -181,7 +181,7 @@ const orderSchema = new mongoose.Schema(
         return this.orderType !== 'TAKEAWAY';
       },
       min: 1,
-      max: 6,
+      max: 999,
       default: null,
     },
     tableSessionId: {

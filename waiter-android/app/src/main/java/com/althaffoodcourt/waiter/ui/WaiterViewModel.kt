@@ -90,9 +90,6 @@ data class WaiterUiState(
     val submittingOrder: Boolean = false,
     val loadingDashboard: Boolean = false,
     val loadingMenu: Boolean = false,
-    val showQrScanner: Boolean = false,
-    val scanningQr: Boolean = false,
-    val qrError: String? = null,
     val inFlightServeKeys: Set<String> = emptySet(),
     val inFlightCancelIds: Set<String> = emptySet(),
     val errorBanner: String? = null,
@@ -128,8 +125,11 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
     private val socketManager = WaiterSocketManager(
         onStateChanged = { state, _ ->
             _uiState.update { it.copy(socketState = state) }
-            if (state == SocketConnState.CONNECTED && (System.currentTimeMillis() - lastDashboardFetchMs) > 2500L) {
+            if (state == SocketConnState.CONNECTED) {
                 scheduleCoalescedDashboardRefresh(delayMs = 150L)
+                _uiState.value.selectedTableNumber?.let { curTbl ->
+                    loadTableMenu(curTbl)
+                }
             }
         },
         onRealtimeSignal = { evt, payload ->
@@ -304,46 +304,6 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(activeTab = tab) }
         if (tab == WaiterTab.CREATE_ORDER && _uiState.value.selectedTableNumber != null && _uiState.value.products.isEmpty()) {
             loadTableMenu(_uiState.value.selectedTableNumber!!)
-        }
-    }
-
-    fun openQrScanner(show: Boolean) {
-        _uiState.update { it.copy(showQrScanner = show, qrError = null, scanningQr = false) }
-    }
-
-    fun handleQrScanned(qrValue: String) {
-        val token = prefs.getToken() ?: return
-        val baseUrl = _uiState.value.serverUrl
-        viewModelScope.launch {
-            _uiState.update { it.copy(scanningQr = true, qrError = null) }
-            try {
-                val tblNum = api.scanQrCode(baseUrl, token, qrValue)
-                val existingTbl = _uiState.value.tables.find { it.tableNumber == tblNum }
-                val hasActive = existingTbl?.activeOrders?.isNotEmpty() == true ||
-                    existingTbl?.currentSession != null ||
-                    existingTbl?.billGroups?.isNotEmpty() == true
-                _uiState.update {
-                    it.copy(
-                        scanningQr = false,
-                        showQrScanner = false,
-                        qrError = null,
-                        selectedTableNumber = tblNum,
-                        selectedTableStatus = existingTbl?.currentStatus ?: "OCCUPIED",
-                        selectedTableSeatCount = existingTbl?.seatCount ?: 4,
-                        selectedTableSeats = existingTbl?.seats.orEmpty(),
-                        selectedTableBillGroups = existingTbl?.billGroups.orEmpty(),
-                        selectedBillGroupId = existingTbl?.billGroups?.firstOrNull { g -> g.paymentStatus != "PAID" }?.id,
-                        selectedTableSession = existingTbl?.currentSession,
-                        showAddFoodMenu = !hasActive,
-                        activeTab = WaiterTab.CREATE_ORDER,
-                        successBanner = "Scanned & assigned Table 0$tblNum",
-                    )
-                }
-                refreshDashboard(silent = true)
-                loadTableMenu(tblNum)
-            } catch (e: ApiException) {
-                _uiState.update { it.copy(scanningQr = false, qrError = e.message) }
-            }
         }
     }
 
@@ -981,7 +941,43 @@ class WaiterViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
-            "table:billgroup:updated", "table:session:updated", "table:monitoring:updated" -> {
+            "table:billgroup:updated", "table:session:updated", "table:monitoring:updated", "table:updated" -> {
+                _uiState.value.selectedTableNumber?.let { curTbl ->
+                    if (tblNum == null || curTbl == tblNum) {
+                        loadTableMenu(curTbl)
+                    }
+                }
+            }
+            "waiter:table:closed" -> {
+                if (tblNum != null) {
+                    _uiState.update { st ->
+                        st.copy(
+                            tables = st.tables.map { tbl ->
+                                if (tbl.tableNumber == tblNum) {
+                                    tbl.copy(
+                                        currentStatus = "AVAILABLE",
+                                        occupancyStatus = "AVAILABLE",
+                                        engagementStatus = "AVAILABLE",
+                                        assignedWaiterId = null,
+                                        assignedWaiterName = null,
+                                        isAssignedToMe = false,
+                                        sessionStartedAt = null,
+                                        engagedAt = null,
+                                        primaryOrderCode = "",
+                                        primaryGroupLabel = "",
+                                        currentSession = null,
+                                        billGroups = emptyList(),
+                                        activeOrders = emptyList(),
+                                        orderCount = 0,
+                                    )
+                                } else tbl
+                            },
+                            selectedTableSession = if (st.selectedTableNumber == tblNum) null else st.selectedTableSession,
+                            selectedTableStatus = if (st.selectedTableNumber == tblNum) "AVAILABLE" else st.selectedTableStatus,
+                            selectedTableBillGroups = if (st.selectedTableNumber == tblNum) emptyList() else st.selectedTableBillGroups,
+                        )
+                    }
+                }
                 _uiState.value.selectedTableNumber?.let { curTbl ->
                     if (tblNum == null || curTbl == tblNum) {
                         loadTableMenu(curTbl)

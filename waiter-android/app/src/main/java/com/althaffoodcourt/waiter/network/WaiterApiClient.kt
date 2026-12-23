@@ -183,6 +183,9 @@ class WaiterApiClient {
                 tables.add(
                     TableCardInfo(
                         tableNumber = t.optInt("tableNumber", i + 1),
+                        tableName = t.optString("tableName", ""),
+                        description = t.optString("description", ""),
+                        isActive = t.optBoolean("isActive", true),
                         capacity = t.optInt("capacity", 4),
                         seatCount = t.optInt("seatCount", t.optInt("capacity", 4)),
                         currentStatus = t.optString("currentStatus", t.optString("occupancyStatus", "AVAILABLE")),
@@ -192,7 +195,10 @@ class WaiterApiClient {
                         assignedWaiterName = waiterObj?.optString("name", "")?.takeIf { it.isNotBlank() },
                         isAssignedToMe = t.optBoolean("isAssignedToMe", false),
                         orderCount = t.optInt("orderCount", activeOrders.size),
+                        sessionStartedAt = optNullableString(t, "sessionStartedAt"),
                         engagedAt = optNullableString(t, "engagedAt"),
+                        primaryOrderCode = t.optString("primaryOrderCode", ""),
+                        primaryGroupLabel = t.optString("primaryGroupLabel", ""),
                         releasedPendingCount = t.optInt("releasedPendingCount", 0),
                         seats = parseSeats(t.optJSONArray("seats")),
                         billGroups = parseBillGroups(t.optJSONArray("billGroups")),
@@ -238,22 +244,6 @@ class WaiterApiClient {
                 notifications = alerts,
                 serverNowMs = serverNowMs,
             )
-        }
-
-    suspend fun scanQrCode(baseUrl: String, token: String, qrValue: String): Int =
-        withContext(Dispatchers.IO) {
-            val payload = JSONObject().apply {
-                put("qrValue", qrValue.trim())
-            }
-            val req = Request.Builder()
-                .url("$baseUrl/api/waiter/qr/scan")
-                .header("Authorization", "Bearer $token")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-            val root = executeJson(req, baseUrl)
-            val tbl = root.optJSONObject("data")?.optInt("tableNumber", -1) ?: -1
-            if (tbl < 1) throw ApiException(400, "Could not resolve table number from QR code.")
-            tbl
         }
 
     suspend fun selectTableWithMenu(
@@ -624,6 +614,7 @@ class WaiterApiClient {
                 seatCount = obj.optInt("seatCount", 4),
                 status = obj.optString("status", "ACTIVE"),
                 openedAt = optNullableString(obj, "openedAt"),
+                startedAt = optNullableString(obj, "startedAt") ?: optNullableString(obj, "openedAt"),
                 totalAmount = obj.optDouble("totalAmount", 0.0),
                 paidAmount = obj.optDouble("paidAmount", 0.0),
                 pendingAmount = obj.optDouble("pendingAmount", 0.0),

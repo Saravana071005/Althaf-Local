@@ -13,11 +13,28 @@ const tableSchema = new mongoose.Schema(
       required: true,
       unique: true,
       min: 1,
-      max: 6,
+      max: 999,
+    },
+    tableName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    description: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+      index: true,
     },
     capacity: {
       type: Number,
       default: TABLE_CAPACITY,
+      min: 1,
+      max: 20,
     },
     occupancyStatus: {
       type: String,
@@ -31,7 +48,7 @@ const tableSchema = new mongoose.Schema(
     },
     qrPath: {
       type: String,
-      required: true,
+      default: '',
     },
     publicRefCode: {
       type: String,

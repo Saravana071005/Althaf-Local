@@ -42,6 +42,7 @@ export function formatTableSessionSummary(sessionDoc, orders = [], billGroups = 
     businessDate: sessionDoc.businessDate || '',
     status: sessionDoc.status,
     openedAt: sessionDoc.openedAt || sessionDoc.createdAt || null,
+    startedAt: sessionDoc.openedAt || sessionDoc.createdAt || null,
     closedAt: sessionDoc.closedAt || null,
     releasedAt: sessionDoc.releasedAt || null,
     settledAt: sessionDoc.settledAt || null,
@@ -224,6 +225,14 @@ export async function getOrCreateActiveTableSession({
 
     tableDoc.currentSessionId = createdDoc._id;
     tableDoc.currentStatus = TABLE_STATUS.OCCUPIED;
+    tableDoc.occupancyStatus = TABLE_OCCUPANCY.OCCUPIED;
+    tableDoc.engagementStatus = TABLE_ENGAGEMENT_STATUS.OCCUPIED;
+    tableDoc.engagedAt = tableDoc.engagedAt || createdDoc.openedAt || now;
+    if (waiterIdObj && !tableDoc.assignedWaiter) {
+      tableDoc.assignedWaiter = waiterIdObj;
+      tableDoc.assignedWaiterId = createdDoc.openedByWaiterId || actorUser?.adminId || '';
+      tableDoc.assignedWaiterName = createdDoc.openedByWaiterName || actorUser?.name || '';
+    }
     await tableDoc.save(opts);
 
     return { sessionDoc: createdDoc, created: true };
@@ -422,8 +431,8 @@ export async function releaseTableWithPendingPayment({
   now = new Date(),
 }) {
   const tblNum = Number(tableNumber);
-  if (!Number.isInteger(tblNum) || tblNum < 1 || tblNum > 6) {
-    throw Object.assign(new Error('Valid tableNumber (1 to 6) is required.'), { statusCode: 400 });
+  if (!Number.isInteger(tblNum) || tblNum < 1 || tblNum > 999) {
+    throw Object.assign(new Error('Valid tableNumber is required.'), { statusCode: 400 });
   }
 
   const isAdmin = actorUser?.role === 'ADMIN';
@@ -642,8 +651,8 @@ export async function closeTableSessionNormallyByAdmin({
   now = new Date(),
 }) {
   const tblNum = Number(tableNumber);
-  if (!Number.isInteger(tblNum) || tblNum < 1 || tblNum > 6) {
-    throw Object.assign(new Error('Valid tableNumber (1 to 6) is required.'), { statusCode: 400 });
+  if (!Number.isInteger(tblNum) || tblNum < 1 || tblNum > 999) {
+    throw Object.assign(new Error('Valid tableNumber is required.'), { statusCode: 400 });
   }
   if (actorUser?.role !== 'ADMIN') {
     throw Object.assign(

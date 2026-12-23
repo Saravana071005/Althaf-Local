@@ -12,7 +12,6 @@ import CategoriesPage from './pages/CategoriesPage';
 import LiveOrdersPage from './pages/LiveOrdersPage';
 import KitchenDashboardPage from './pages/KitchenDashboardPage';
 import TableManagementPage from './pages/TableManagementPage';
-import QrCodesPage from './pages/QrCodesPage';
 import BillingPage from './pages/BillingPage';
 import OrderHistoryPage from './pages/OrderHistoryPage';
 import CustomersPage from './pages/CustomersPage';
@@ -107,14 +106,6 @@ function AdminRoutesShell() {
             element={
               <RequireRole allowedRoles={['ADMIN']}>
                 <TableManagementPage />
-              </RequireRole>
-            }
-          />
-          <Route
-            path="qr-codes"
-            element={
-              <RequireRole allowedRoles={['ADMIN']}>
-                <QrCodesPage />
               </RequireRole>
             }
           />

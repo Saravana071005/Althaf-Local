@@ -6,16 +6,20 @@ import { closeDatabase, ensureDatabaseReady } from '../src/config/db.js';
 import { env } from '../src/config/env.js';
 import { AuditLog } from '../src/models/AuditLog.js';
 import { AvailabilityHistory } from '../src/models/AvailabilityHistory.js';
+import { BillGroup } from '../src/models/BillGroup.js';
 import { Category } from '../src/models/Category.js';
 import { Coupon } from '../src/models/Coupon.js';
 import { Customer } from '../src/models/Customer.js';
 import { CustomerQrToken } from '../src/models/CustomerQrToken.js';
+import { Notification } from '../src/models/Notification.js';
 import { Order } from '../src/models/Order.js';
 import { Product } from '../src/models/Product.js';
 import { Setting } from '../src/models/Setting.js';
 import { Table } from '../src/models/Table.js';
 import { TableAssignment } from '../src/models/TableAssignment.js';
+import { TableDailyAccess } from '../src/models/TableDailyAccess.js';
 import { TableQrToken } from '../src/models/TableQrToken.js';
+import { TableSession } from '../src/models/TableSession.js';
 import { User } from '../src/models/User.js';
 
 export const BACKUP_MODELS = [
@@ -23,13 +27,17 @@ export const BACKUP_MODELS = [
   Category,
   Product,
   Table,
+  TableSession,
+  BillGroup,
   TableQrToken,
   CustomerQrToken,
   TableAssignment,
+  TableDailyAccess,
   Setting,
   Customer,
   Coupon,
   Order,
+  Notification,
   AvailabilityHistory,
   AuditLog,
 ];

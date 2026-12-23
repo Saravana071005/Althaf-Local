@@ -828,8 +828,8 @@ export async function validateCustomerDiningQr({
     };
   }
 
-  if (!Number.isInteger(requestedTable) || requestedTable < 1 || requestedTable > 6) {
-    throw Object.assign(new Error('Valid dining table number (1 to 6) or table QR is required.'), {
+  if (!Number.isInteger(requestedTable) || requestedTable < 1 || requestedTable > 999) {
+    throw Object.assign(new Error('Valid dining table number or table QR is required.'), {
       statusCode: 400,
       qrStatus: 'INVALID',
     });
@@ -940,10 +940,7 @@ export function computeTableCurrentStatus(tableDoc, activeOrders = [], openSessi
     }
     return TABLE_STATUS.OCCUPIED;
   }
-  if (openSession || tableDoc?.assignedWaiter || tableDoc?.activeAssignmentId) {
-    return TABLE_STATUS.OCCUPIED;
-  }
-  if (tableDoc?.occupancyStatus === TABLE_OCCUPANCY.OCCUPIED) {
+  if (openSession) {
     return TABLE_STATUS.OCCUPIED;
   }
   return TABLE_STATUS.AVAILABLE;
@@ -1108,8 +1105,8 @@ export async function ensureWaiterTableDailyAccess({
   now = new Date(),
 } = {}) {
   const tblNum = Number(tableNumber);
-  if (!Number.isInteger(tblNum) || tblNum < 1 || tblNum > 6) {
-    throw Object.assign(new Error('Valid tableNumber (1 to 6) is required.'), { statusCode: 400 });
+  if (!Number.isInteger(tblNum) || tblNum < 1 || tblNum > 999) {
+    throw Object.assign(new Error('Valid tableNumber is required.'), { statusCode: 400 });
   }
 
   const { timezone, businessDate } = await getRestaurantBusinessContext(null, now);
@@ -1141,7 +1138,10 @@ export async function ensureWaiterTableDailyAccess({
   );
 
   if (!tableDoc) {
-    throw Object.assign(new Error(`Table 0${tblNum} not found.`), { statusCode: 404 });
+    throw Object.assign(new Error(`Table ${tblNum} not found.`), { statusCode: 404 });
+  }
+  if (tableDoc.isActive === false) {
+    throw Object.assign(new Error(`Table ${tblNum} is currently inactive.`), { statusCode: 409 });
   }
 
   if (isCallerAdmin) {
@@ -1174,123 +1174,31 @@ export async function ensureWaiterTableDailyAccess({
   );
 
   if (!dailyAccess && !hasTodayAssignment) {
-    if (!allowUnassignedClaim) {
-      throw Object.assign(
-        new Error(
-          `Daily QR scan required for Table 0${tblNum}. Scan Table 0${tblNum}'s QR code once for ${businessDate} to access it.`
-        ),
-        { statusCode: 403 }
-      );
-    }
-
-    try {
-      return await withMongoTransaction(async (session) => {
-        const opts = session ? { session } : {};
-        const tbl = await Table.findOne({ tableNumber: tblNum }).session(session);
-        if (!tbl) {
-          throw Object.assign(new Error(`Table 0${tblNum} not found.`), { statusCode: 404 });
-        }
-        if (tbl.assignedWaiter && String(tbl.assignedWaiter) !== String(waiterUser.id)) {
-          throw Object.assign(
-            new Error(
-              `Access denied: Table 0${tblNum} is currently assigned to another waiter (${tbl.assignedWaiterName || tbl.assignedWaiterId}).`
-            ),
-            { statusCode: 403 }
-          );
-        }
-
-        let currentAssign = await TableAssignment.findOne({
-          tableNumber: tblNum,
-          status: 'ACTIVE',
-        }).session(session);
-
-        if (currentAssign && String(currentAssign.waiter) !== String(waiterUser.id)) {
-          throw Object.assign(
-            new Error(
-              `Access denied: Table 0${tblNum} is currently assigned to another waiter (${currentAssign.waiterName || currentAssign.waiterId}).`
-            ),
-            { statusCode: 403 }
-          );
-        }
-
-        const waiterObjId = new mongoose.Types.ObjectId(String(waiterUser.id));
-        await TableDailyAccess.findOneAndUpdate(
-          { waiter: waiterObjId, tableNumber: tblNum, businessDate },
-          {
-            $set: {
-              table: tbl._id,
-              waiterId: waiterUser.adminId,
-              waiterName: waiterUser.name,
-              timezone,
-              lastAccessedAt: now,
-              status: 'ACTIVE',
-            },
-            $setOnInsert: {
-              qrTokenId: null,
-              firstScannedAt: now,
-            },
+    const waiterObjId =
+      waiterUser?.id && mongoose.Types.ObjectId.isValid(String(waiterUser.id))
+        ? new mongoose.Types.ObjectId(String(waiterUser.id))
+        : null;
+    if (waiterObjId) {
+      await TableDailyAccess.findOneAndUpdate(
+        { waiter: waiterObjId, tableNumber: tblNum, businessDate },
+        {
+          $set: {
+            table: tableDoc._id,
+            waiterId: waiterUser.adminId,
+            waiterName: waiterUser.name,
+            timezone,
+            lastAccessedAt: now,
+            status: 'ACTIVE',
           },
-          { upsert: true, new: true, ...opts }
-        );
-
-        if (!currentAssign) {
-          const [createdAssign] = await TableAssignment.create(
-            [
-              {
-                table: tbl._id,
-                tableNumber: tblNum,
-                waiter: waiterObjId,
-                waiterId: waiterUser.adminId,
-                waiterName: waiterUser.name,
-                qrTokenId: null,
-                assignmentType: 'MANUAL_SELECT',
-                businessDate,
-                timezone,
-                status: 'ACTIVE',
-                scannedAt: now,
-                lastScannedAt: now,
-                engagedAt: now,
-              },
-            ],
-            opts
-          );
-          currentAssign = createdAssign;
-        }
-
-        tbl.activeAssignmentId = currentAssign._id;
-        tbl.assignedWaiter = waiterObjId;
-        tbl.assignedWaiterId = waiterUser.adminId;
-        tbl.assignedWaiterName = waiterUser.name;
-        tbl.waiterScannedAt = tbl.waiterScannedAt || now;
-        tbl.engagedAt = tbl.engagedAt || now;
-        if (tbl.occupancyStatus === TABLE_OCCUPANCY.AVAILABLE) {
-          tbl.occupancyStatus = TABLE_OCCUPANCY.OCCUPIED;
-        }
-        await tbl.save(opts);
-
-        await recordAuditLog(
-          {
-            actor: waiterUser,
-            action: 'WAITER_TABLE_SELECTED',
-            entityType: 'TABLE',
-            entityId: String(tbl._id),
-            summary: `Waiter "${waiterUser.adminId}" selected unassigned Table 0${tblNum}`,
-            metadata: { tableNumber: tblNum, businessDate },
+          $setOnInsert: {
+            qrTokenId: null,
+            firstScannedAt: now,
           },
-          session
-        );
-
-        return { allowed: true, tableDoc: tbl.toObject(), businessDate, timezone, newlyClaimed: true };
-      });
-    } catch (err) {
-      if (err?.code === 11000) {
-        throw Object.assign(
-          new Error(`Access denied: Table 0${tblNum} was just claimed by another waiter.`),
-          { statusCode: 403 }
-        );
-      }
-      throw err;
+        },
+        { upsert: true, new: true }
+      ).catch(() => {});
     }
+    return { allowed: true, tableDoc, businessDate, timezone, newlyClaimed: false };
   }
 
   if (dailyAccess) {
@@ -1301,63 +1209,6 @@ export async function ensureWaiterTableDailyAccess({
         { $set: { lastAccessedAt: now } }
       ).catch(() => {});
     }
-  }
-
-  // Re-attach an idle session automatically if the waiter unlocked this table earlier today and closed a previous session
-  if (!activeAssign && dailyAccess) {
-    return withMongoTransaction(async (session) => {
-      const opts = session ? { session } : {};
-      const tbl = await Table.findOne({ tableNumber: tblNum }).session(session);
-      if (!tbl) return { allowed: true, tableDoc, businessDate, timezone };
-      if (tbl.assignedWaiter && String(tbl.assignedWaiter) !== String(waiterUser.id)) {
-        throw Object.assign(
-          new Error(`Access denied: Table 0${tblNum} is currently assigned to another waiter.`),
-          { statusCode: 403 }
-        );
-      }
-
-      let currentAssign = await TableAssignment.findOne({
-        tableNumber: tblNum,
-        status: 'ACTIVE',
-      }).session(session);
-
-      if (!currentAssign) {
-        const [createdAssign] = await TableAssignment.create(
-          [
-            {
-              table: tbl._id,
-              tableNumber: tblNum,
-              waiter: new mongoose.Types.ObjectId(String(waiterUser.id)),
-              waiterId: waiterUser.adminId,
-              waiterName: waiterUser.name,
-              qrTokenId: dailyAccess.qrTokenId || null,
-              assignmentType: 'QR_SCAN',
-              businessDate,
-              timezone,
-              status: 'ACTIVE',
-              scannedAt: dailyAccess.firstScannedAt || now,
-              lastScannedAt: now,
-              engagedAt: now,
-            },
-          ],
-          opts
-        );
-        currentAssign = createdAssign;
-      }
-
-      tbl.activeAssignmentId = currentAssign._id;
-      tbl.assignedWaiter = new mongoose.Types.ObjectId(String(waiterUser.id));
-      tbl.assignedWaiterId = waiterUser.adminId;
-      tbl.assignedWaiterName = waiterUser.name;
-      tbl.waiterScannedAt = dailyAccess.firstScannedAt || now;
-      tbl.engagedAt = tbl.engagedAt || now;
-      if (tbl.currentStatus === TABLE_STATUS.AVAILABLE) {
-        tbl.currentStatus = TABLE_STATUS.OCCUPIED;
-      }
-      await tbl.save(opts);
-
-      return { allowed: true, tableDoc: tbl.toObject(), businessDate, timezone };
-    });
   }
 
   return { allowed: true, tableDoc, businessDate, timezone };
@@ -1386,90 +1237,128 @@ export async function syncTableStateDoc(tableNumber, { actor = null, session = n
 
   const hasActiveOrders = activeOrders.length > 0;
   let releasedAssignment = false;
+  let openSessionDoc = await TableSession.findOne({
+    tableNumber: tblNum,
+    status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
+  }).session(session);
+
+  if (openSessionDoc) {
+    openSessionDoc = await recalculateTableSessionTotals(openSessionDoc._id, { session });
+    const [sessionOrders, sessionGroups] = await Promise.all([
+      Order.find({
+        $or: [
+          { tableSession: openSessionDoc._id },
+          ...(Array.isArray(openSessionDoc.orderIds) && openSessionDoc.orderIds.length > 0
+            ? [{ _id: { $in: openSessionDoc.orderIds } }]
+            : []),
+        ],
+      })
+        .select('_id orderStatus paymentStatus sessionClosedAt')
+        .session(session)
+        .lean(),
+      BillGroup.find({ sessionId: openSessionDoc._id })
+        .select('_id status paymentStatus pendingAmount orderIds')
+        .session(session)
+        .lean(),
+    ]);
+
+    const nonCancelledOrders = sessionOrders.filter(
+      (o) => o.orderStatus !== ORDER_STATUS.CANCELLED && o.orderStatus !== ORDER_STATUS.REJECTED
+    );
+    const hadAnyOrder = sessionOrders.length > 0 || (openSessionDoc.orderIds?.length || 0) > 0;
+    const allOrdersCancelled =
+      hadAnyOrder &&
+      nonCancelledOrders.length === 0 &&
+      Number(openSessionDoc.pendingAmount || 0) <= 0;
+
+    const hasUnpaidBillGroup = sessionGroups.some(
+      (g) => g.status !== 'CLOSED' && (g.paymentStatus !== 'PAID' || Number(g.pendingAmount || 0) > 0)
+    );
+    const allOrdersExplicitlyClosedAndPaid =
+      nonCancelledOrders.length > 0 &&
+      nonCancelledOrders.every((o) => Boolean(o.sessionClosedAt) && o.paymentStatus === PAYMENT_STATUS.PAID) &&
+      !hasUnpaidBillGroup &&
+      Number(openSessionDoc.pendingAmount || 0) <= 0;
+
+    if (allOrdersCancelled || allOrdersExplicitlyClosedAndPaid) {
+      const now = new Date();
+      const closeReason = allOrdersCancelled ? 'ALL_ORDERS_CANCELLED' : 'SESSION_ORDERS_SETTLED_CLOSED';
+      await BillGroup.updateMany(
+        { sessionId: openSessionDoc._id, status: { $ne: 'CLOSED' } },
+        { $set: { status: 'CLOSED' } },
+        opts
+      );
+
+      openSessionDoc.status = TABLE_SESSION_STATUS.CLOSED;
+      openSessionDoc.closedAt = openSessionDoc.closedAt || now;
+      openSessionDoc.closedByRole = actor?.role === 'WAITER' ? 'WAITER' : 'ADMIN';
+      openSessionDoc.closedById = actor?.adminId || '';
+      openSessionDoc.closedByName = actor?.name || '';
+      openSessionDoc.releaseReason = openSessionDoc.releaseReason || closeReason;
+      await openSessionDoc.save(opts);
+
+      await TableAssignment.updateMany(
+        { tableNumber: tblNum, status: 'ACTIVE' },
+        { $set: { status: 'RELEASED', releasedAt: now, releasedReason: closeReason } },
+        opts
+      );
+
+      tableDoc.currentSessionId = null;
+      tableDoc.currentStatus = TABLE_STATUS.AVAILABLE;
+      tableDoc.activeAssignmentId = null;
+      tableDoc.assignedWaiter = null;
+      tableDoc.assignedWaiterId = '';
+      tableDoc.assignedWaiterName = '';
+      tableDoc.waiterScannedAt = null;
+      tableDoc.engagedAt = null;
+      tableDoc.lastReleasedAt = now;
+      tableDoc.occupancyStatus = TABLE_OCCUPANCY.AVAILABLE;
+      tableDoc.engagementStatus = TABLE_ENGAGEMENT_STATUS.AVAILABLE;
+      releasedAssignment = true;
+      openSessionDoc = null;
+
+      await recordAuditLog(
+        {
+          actor,
+          action: allOrdersCancelled ? 'TABLE_RELEASED' : 'TABLE_STATE_RECONCILED',
+          entityType: 'TABLE',
+          entityId: String(tableDoc._id),
+          summary: `Table 0${tblNum} reconciled to AVAILABLE (${closeReason})`,
+          metadata: { tableNumber: tblNum, reason: closeReason },
+        },
+        session
+      );
+    }
+  }
 
   if (hasActiveOrders) {
     tableDoc.occupancyStatus = TABLE_OCCUPANCY.HAS_ACTIVE_ORDER;
-  } else {
-    // Check if an active waiter assignment exists & orders are now fully billed/closed
-    const hadAnyCompletedOrder = await Order.exists({
-      tableNumber: tblNum,
-      orderStatus: { $in: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] },
-      paymentStatus: PAYMENT_STATUS.PAID,
-    }).session(session);
-
-    const existingOpenSession = await TableSession.findOne({
-      tableNumber: tblNum,
-      status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
-    })
-      .select('_id')
-      .session(session)
-      .lean();
-
+    if (openSessionDoc && !tableDoc.engagedAt) {
+      tableDoc.engagedAt = openSessionDoc.openedAt || openSessionDoc.createdAt || new Date();
+    }
+  } else if (!releasedAssignment) {
     const activeAssign = await TableAssignment.findOne({
       tableNumber: tblNum,
       status: 'ACTIVE',
     }).session(session);
 
-    // Only auto-release legacy pre-session orders when NO TableSession / BillGroup lifecycle owns this table
-    if (!existingOpenSession && activeAssign && hadAnyCompletedOrder) {
-      // Only auto-release on bill closing if all table orders post-engagedAt are completed/paid
-      const openSinceEngaged = await Order.countDocuments({
-        tableNumber: tblNum,
-        sessionClosedAt: null,
-        createdAt: { $gte: activeAssign.engagedAt },
-        orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
-        $or: [
-          { orderStatus: { $nin: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] } },
-          { paymentStatus: PAYMENT_STATUS.PENDING },
-        ],
-      }).session(session);
+    if (!openSessionDoc && activeOrders.length === 0) {
+      const hasStaleTableState =
+        tableDoc.currentStatus !== TABLE_STATUS.AVAILABLE ||
+        tableDoc.occupancyStatus !== TABLE_OCCUPANCY.AVAILABLE ||
+        Boolean(tableDoc.assignedWaiter) ||
+        Boolean(tableDoc.engagedAt) ||
+        Boolean(tableDoc.currentSessionId) ||
+        Boolean(activeAssign);
 
-      const totalOrdersSinceEngaged = await Order.countDocuments({
-        tableNumber: tblNum,
-        createdAt: { $gte: activeAssign.engagedAt },
-        orderStatus: { $nin: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED] },
-      }).session(session);
-
-      if (totalOrdersSinceEngaged > 0 && openSinceEngaged === 0) {
+      if (hasStaleTableState) {
         const now = new Date();
-        await Order.updateMany(
-          {
-            tableNumber: tblNum,
-            tableSessionId: activeAssign._id,
-            sessionClosedAt: null,
-            orderStatus: { $in: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] },
-            paymentStatus: PAYMENT_STATUS.PAID,
-          },
-          {
-            $set: {
-              sessionClosedAt: now,
-              closedByRole: actor?.role === 'WAITER' ? 'WAITER' : 'ADMIN',
-              closedByWaiterId: actor?.adminId || '',
-            },
-          },
-          opts
-        );
-
-        activeAssign.status = 'RELEASED';
-        activeAssign.releasedAt = now;
-        activeAssign.releasedReason = 'PAYMENT_VERIFIED';
-        await activeAssign.save(opts);
-
-        const openSess = await TableSession.findOne({
-          tableNumber: tblNum,
-          status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
-        }).session(session);
-        if (openSess) {
-          await recalculateTableSessionTotals(openSess._id, { session, now });
-          openSess.status = TABLE_SESSION_STATUS.CLOSED;
-          openSess.closedAt = now;
-          openSess.settledAt = now;
-          openSess.closedByRole = actor?.role === 'WAITER' ? 'WAITER' : 'ADMIN';
-          openSess.closedById = actor?.adminId || '';
-          openSess.closedByName = actor?.name || '';
-          await openSess.save(opts);
+        if (activeAssign) {
+          activeAssign.status = 'RELEASED';
+          activeAssign.releasedAt = now;
+          activeAssign.releasedReason = 'STALE_STATE_RECONCILED';
+          await activeAssign.save(opts);
         }
-
         tableDoc.currentSessionId = null;
         tableDoc.currentStatus = TABLE_STATUS.AVAILABLE;
         tableDoc.activeAssignmentId = null;
@@ -1480,47 +1369,34 @@ export async function syncTableStateDoc(tableNumber, { actor = null, session = n
         tableDoc.engagedAt = null;
         tableDoc.lastReleasedAt = now;
         tableDoc.occupancyStatus = TABLE_OCCUPANCY.AVAILABLE;
+        tableDoc.engagementStatus = TABLE_ENGAGEMENT_STATUS.AVAILABLE;
         releasedAssignment = true;
 
         await recordAuditLog(
           {
             actor,
-            action: 'TABLE_RELEASED',
+            action: 'TABLE_STATE_RECONCILED',
             entityType: 'TABLE',
             entityId: String(tableDoc._id),
-            summary: `Table 0${tblNum} auto-released after bill settlement (Waiter ${activeAssign.waiterId})`,
-            metadata: {
-              tableNumber: tblNum,
-              assignmentId: String(activeAssign._id),
-              waiterId: activeAssign.waiterId,
-              reason: 'BILL_CLOSED',
-            },
+            summary: `Reconciled stale occupancy/timer state on Table 0${tblNum} with no active session or orders`,
+            metadata: { tableNumber: tblNum, reason: 'NO_ACTIVE_SESSION_OR_ORDERS' },
           },
           session
         );
       }
-    }
-
-    if (!releasedAssignment && tableDoc.occupancyStatus === TABLE_OCCUPANCY.HAS_ACTIVE_ORDER) {
-      tableDoc.occupancyStatus = tableDoc.assignedWaiter
-        ? TABLE_OCCUPANCY.OCCUPIED
-        : TABLE_OCCUPANCY.AVAILABLE;
+    } else if (openSessionDoc) {
+      tableDoc.occupancyStatus = TABLE_OCCUPANCY.OCCUPIED;
+      tableDoc.engagedAt = tableDoc.engagedAt || openSessionDoc.openedAt || openSessionDoc.createdAt;
     }
   }
 
-  let openSessionDoc = null;
-  if (!releasedAssignment) {
-    openSessionDoc = await TableSession.findOne({
-      tableNumber: tblNum,
-      status: { $in: [TABLE_SESSION_STATUS.ACTIVE, TABLE_SESSION_STATUS.PAYMENT_PENDING] },
-    }).session(session);
-    if (openSessionDoc) {
-      openSessionDoc = await recalculateTableSessionTotals(openSessionDoc._id, { session });
-    }
-  }
   tableDoc.currentSessionId = openSessionDoc?._id || null;
   tableDoc.currentStatus = computeTableCurrentStatus(tableDoc, activeOrders, openSessionDoc);
   tableDoc.engagementStatus = computeTableEngagementStatus(tableDoc, activeOrders);
+  if (tableDoc.currentStatus === TABLE_STATUS.AVAILABLE && !openSessionDoc && !hasActiveOrders) {
+    tableDoc.engagedAt = null;
+    tableDoc.occupancyStatus = TABLE_OCCUPANCY.AVAILABLE;
+  }
   await tableDoc.save(opts);
   return { tableDoc: tableDoc.toObject(), releasedAssignment };
 }
@@ -1531,8 +1407,8 @@ export async function closeWaiterTableSession({
   now = new Date(),
 } = {}) {
   const tblNum = Number(tableNumber);
-  if (!Number.isInteger(tblNum) || tblNum < 1 || tblNum > 6) {
-    throw Object.assign(new Error('Valid tableNumber (1 to 6) is required.'), { statusCode: 400 });
+  if (!Number.isInteger(tblNum) || tblNum < 1 || tblNum > 999) {
+    throw Object.assign(new Error('Valid tableNumber is required.'), { statusCode: 400 });
   }
 
   const { timezone, businessDate } = await getRestaurantBusinessContext(null, now);
@@ -2294,6 +2170,41 @@ export async function buildMonitoringPayload({
     if (!customerQrByTable.has(doc.tableNumber)) customerQrByTable.set(doc.tableNumber, doc);
   }
 
+  // Safe stale-state reconciliation before formatting monitoring payload
+  for (const tbl of tables) {
+    const tblNum = Number(tbl.tableNumber);
+    const tblActiveOrders = orders.filter((o) => Number(o.tableNumber) === tblNum);
+    const openSess = openSessionByTable.get(tblNum) || null;
+    const isStaleMismatch =
+      !openSess &&
+      tblActiveOrders.length === 0 &&
+      (tbl.currentStatus !== TABLE_STATUS.AVAILABLE ||
+        tbl.occupancyStatus !== TABLE_OCCUPANCY.AVAILABLE ||
+        Boolean(tbl.assignedWaiter) ||
+        Boolean(tbl.engagedAt) ||
+        Boolean(tbl.currentSessionId));
+
+    const openSessAllOrders = openSess
+      ? openSessionAllOrders.filter((o) => String(o.tableSession || '') === String(openSess._id))
+      : [];
+    const hasDeadOpenSession =
+      Boolean(openSess) &&
+      openSessAllOrders.length === 0 &&
+      ((openSess.orderIds && openSess.orderIds.length > 0) ||
+        ((billGroupsBySessionId.get(String(openSess._id)) || []).length > 0 &&
+          (billGroupsBySessionId.get(String(openSess._id)) || []).every((g) => g.paymentStatus === 'PAID')));
+
+    if (isStaleMismatch || hasDeadOpenSession) {
+      const syncRes = await syncTableStateDoc(tblNum).catch(() => null);
+      if (syncRes?.tableDoc) {
+        Object.assign(tbl, syncRes.tableDoc);
+        if (!syncRes.tableDoc.currentSessionId) {
+          openSessionByTable.delete(tblNum);
+        }
+      }
+    }
+  }
+
   const monitoredTables = tables.map((tbl) => {
     const tblOrders = orders.filter((o) => Number(o.tableNumber) === Number(tbl.tableNumber));
     const activeOrders = tblOrders.filter(
@@ -2346,6 +2257,10 @@ export async function buildMonitoringPayload({
 
     const openSessionDoc = openSessionByTable.get(Number(tbl.tableNumber)) || null;
     const currentStatus = computeTableCurrentStatus(tbl, activeOrders, openSessionDoc);
+    const isActiveOccupied = currentStatus !== TABLE_STATUS.AVAILABLE;
+    const effectiveStartedAt = isActiveOccupied
+      ? openSessionDoc?.openedAt || openSessionDoc?.createdAt || tbl.engagedAt || activeOrders[activeOrders.length - 1]?.createdAt || null
+      : null;
     const tblReleasedPending = releasedPendingSessions.filter(
       (s) => Number(s.tableNumber) === Number(tbl.tableNumber)
     );
@@ -2359,7 +2274,7 @@ export async function buildMonitoringPayload({
           status: tbl.customerQrStatus || 'NOT_GENERATED',
           isActive: tbl.customerQrStatus === 'ACTIVE' && tbl.customerQrEnabled !== false,
         };
-    const engagedAtMs = tbl.engagedAt ? Date.parse(tbl.engagedAt) : null;
+    const engagedAtMs = isActiveOccupied && effectiveStartedAt ? Date.parse(effectiveStartedAt) : null;
     const engagementDurationMinutes =
       engagedAtMs && Number.isFinite(engagedAtMs)
         ? Math.max(0, Math.floor((Date.now() - engagedAtMs) / 60000))
@@ -2409,7 +2324,7 @@ export async function buildMonitoringPayload({
       return formatBillGroupSummary(bg, bgOrders);
     });
 
-    const seatCount = Math.max(1, Math.min(12, Number(tbl.capacity || openSessionDoc?.seatCount || 4)));
+    const seatCount = Math.max(1, Math.min(20, Number(tbl.capacity || openSessionDoc?.seatCount || 4)));
     const seats = buildSeatsMap(seatCount, rawSessionGroups);
     const openUnpaidBillGroups = formattedBillGroups.filter(
       (g) => g.paymentStatus !== 'PAID' && (Number(g.pendingAmount || 0) > 0 || (g.orderIds || []).length > 0)
@@ -2422,6 +2337,9 @@ export async function buildMonitoringPayload({
     return {
       _id: String(tbl._id),
       tableNumber: Number(tbl.tableNumber),
+      tableName: tbl.tableName || '',
+      description: tbl.description || '',
+      isActive: tbl.isActive !== false,
       capacity: seatCount,
       seatCount,
       seats,
@@ -2437,21 +2355,21 @@ export async function buildMonitoringPayload({
       occupancyStatus:
         activeOrders.length > 0
           ? TABLE_OCCUPANCY.HAS_ACTIVE_ORDER
-          : tbl.assignedWaiter
-          ? tbl.occupancyStatus === TABLE_OCCUPANCY.AVAILABLE
+          : isActiveOccupied
             ? TABLE_OCCUPANCY.OCCUPIED
-            : tbl.occupancyStatus
-          : tbl.occupancyStatus,
+            : TABLE_OCCUPANCY.AVAILABLE,
       engagementStatus,
-      assignedWaiter: tbl.assignedWaiter
-        ? {
-            _id: String(tbl.assignedWaiter),
-            waiterId: tbl.assignedWaiterId || '',
-            name: tbl.assignedWaiterName || '',
-          }
-        : null,
+      assignedWaiter:
+        isActiveOccupied && tbl.assignedWaiter
+          ? {
+              _id: String(tbl.assignedWaiter),
+              waiterId: tbl.assignedWaiterId || '',
+              name: tbl.assignedWaiterName || '',
+            }
+          : null,
       waiterScannedAt: tbl.waiterScannedAt || null,
-      engagedAt: tbl.engagedAt || null,
+      sessionStartedAt: effectiveStartedAt,
+      engagedAt: effectiveStartedAt,
       lastReleasedAt: tbl.lastReleasedAt || null,
       engagementDurationMinutes,
       orderCount: activeOrders.length,

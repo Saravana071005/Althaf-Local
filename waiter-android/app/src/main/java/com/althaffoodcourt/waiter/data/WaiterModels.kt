@@ -52,6 +52,7 @@ data class TableSessionSummary(
     val seatCount: Int = 4,
     val status: String,
     val openedAt: String?,
+    val startedAt: String? = null,
     val totalAmount: Double,
     val paidAmount: Double,
     val pendingAmount: Double,
@@ -61,6 +62,9 @@ data class TableSessionSummary(
 
 data class TableCardInfo(
     val tableNumber: Int,
+    val tableName: String = "",
+    val description: String = "",
+    val isActive: Boolean = true,
     val capacity: Int,
     val seatCount: Int = 4,
     val currentStatus: String,
@@ -70,7 +74,10 @@ data class TableCardInfo(
     val assignedWaiterName: String?,
     val isAssignedToMe: Boolean,
     val orderCount: Int,
+    val sessionStartedAt: String? = null,
     val engagedAt: String?,
+    val primaryOrderCode: String = "",
+    val primaryGroupLabel: String = "",
     val releasedPendingCount: Int = 0,
     val seats: List<SeatInfo> = emptyList(),
     val billGroups: List<BillGroupSummary> = emptyList(),
