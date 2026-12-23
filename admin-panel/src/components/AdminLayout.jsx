@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -21,6 +21,8 @@ import {
   AlertTriangle,
   CreditCard,
   Check,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import {
   CHEF_VISIBLE_STATUSES,
@@ -52,6 +54,12 @@ const CHEF_NAV_ITEMS = [
   { to: '/kitchen', label: 'Live Orders', icon: ChefHat },
 ];
 
+const DASHBOARD_TOP_TABS = [
+  { to: '/dashboard', label: 'Home Dashboard', icon: LayoutDashboard },
+  { to: '/products', label: 'Products', icon: UtensilsCrossed },
+  { to: '/categories', label: 'Categories', icon: Tags },
+];
+
 export default function AdminLayout() {
   const {
     user,
@@ -68,9 +76,15 @@ export default function AdminLayout() {
     logout,
   } = useAdmin();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
+  const isHomeDashboardRoute = !isChef && (location.pathname === '/dashboard' || location.pathname === '/');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => isHomeDashboardRoute);
+  const [notifOpen, setNotifOpen] = useState(false);
+
+  useEffect(() => {
+    setSidebarCollapsed(isHomeDashboardRoute);
+  }, [isHomeDashboardRoute]);
 
   const orderingUrlResolution = resolveOrderingBaseUrl(settings);
   const availabilityUrlResolution = resolveAvailabilityBaseUrl(settings);
@@ -122,7 +136,11 @@ export default function AdminLayout() {
   };
 
   return (
-    <div className="admin-shell">
+    <div
+      className={`admin-shell ${sidebarCollapsed ? 'admin-shell--sidebar-collapsed' : ''} ${
+        isHomeDashboardRoute ? 'admin-shell--home-compact' : ''
+      }`}
+    >
       {sidebarOpen ? (
         <div
           className="admin-sidebar-backdrop"
@@ -131,15 +149,33 @@ export default function AdminLayout() {
         />
       ) : null}
 
-      <aside className={`admin-sidebar no-print ${sidebarOpen ? 'admin-sidebar--open' : ''}`}>
+      <aside
+        className={`admin-sidebar no-print ${sidebarOpen ? 'admin-sidebar--open' : ''} ${
+          sidebarCollapsed ? 'admin-sidebar--collapsed' : ''
+        }`}
+      >
         <div className="admin-sidebar__header">
-          <Link to={isChef ? '/kitchen' : '/dashboard'} onClick={() => setSidebarOpen(false)}>
+          <Link
+            to={isChef ? '/kitchen' : '/dashboard'}
+            onClick={() => setSidebarOpen(false)}
+            className="admin-sidebar__brand-link"
+          >
             <BrandLogo
               variant="light"
               size="sm"
               subtitle={isChef ? 'Chef Kitchen Portal' : 'Master Control Center'}
             />
           </Link>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm admin-desktop-collapse-btn"
+            style={{ color: '#FFFFFF', padding: '0.32rem' }}
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            title={sidebarCollapsed ? 'Expand Sidebar Navigation' : 'Minimize Sidebar Navigation'}
+            aria-label={sidebarCollapsed ? 'Expand Sidebar Navigation' : 'Minimize Sidebar Navigation'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          </button>
           <button
             type="button"
             className="modal-close-btn admin-mobile-toggle"
@@ -167,6 +203,7 @@ export default function AdminLayout() {
               <NavLink
                 key={item.to}
                 to={item.to}
+                title={item.label}
                 onClick={() => setSidebarOpen(false)}
                 className={({ isActive }) =>
                   `admin-nav-link ${isActive ? 'admin-nav-link--active' : ''}`
@@ -174,7 +211,7 @@ export default function AdminLayout() {
               >
                 <span className="admin-nav-link__left">
                   <Icon size={17} />
-                  <span>{item.label}</span>
+                  <span className="admin-nav-link__text">{item.label}</span>
                 </span>
                 {badge > 0 ? <span className="admin-nav-pill">{badge}</span> : null}
               </NavLink>
@@ -190,10 +227,11 @@ export default function AdminLayout() {
                   href={orderingUrlResolution.baseOrderUrl}
                   target="_blank"
                   rel="noreferrer"
+                  title="Customer Ordering Site"
                   className="btn btn-sm admin-sidebar__footer-btn"
                 >
                   <ExternalLink size={14} />
-                  Customer Ordering Site
+                  <span className="admin-sidebar__footer-text">Customer Ordering Site</span>
                 </a>
               ) : (
                 <button
@@ -203,7 +241,7 @@ export default function AdminLayout() {
                   className="btn btn-sm admin-sidebar__footer-btn"
                 >
                   <ExternalLink size={14} />
-                  Ordering URL Not Set
+                  <span className="admin-sidebar__footer-text">Ordering URL Not Set</span>
                 </button>
               )}
               {availabilityUrlResolution.baseAvailabilityUrl ? (
@@ -211,26 +249,28 @@ export default function AdminLayout() {
                   href={availabilityUrlResolution.baseAvailabilityUrl}
                   target="_blank"
                   rel="noreferrer"
+                  title="Public Availability Site"
                   className="btn btn-sm admin-sidebar__footer-btn"
                 >
                   <ExternalLink size={14} />
-                  Public Availability Site
+                  <span className="admin-sidebar__footer-text">Public Availability Site</span>
                 </a>
               ) : null}
             </>
           ) : (
             <div className="badge badge-silver" style={{ justifyContent: 'center', marginBottom: '0.25rem' }}>
-              <ChefHat size={13} /> Chef Role Only
+              <ChefHat size={13} /> <span className="admin-sidebar__footer-text">Chef Role Only</span>
             </div>
           )}
 
           <button
             type="button"
+            title={`Logout (${user.adminId})`}
             className="btn btn-sm admin-sidebar__footer-btn"
             onClick={handleLogout}
           >
             <LogOut size={14} />
-            Logout ({user.adminId})
+            <span className="admin-sidebar__footer-text">Logout ({user.adminId})</span>
           </button>
         </div>
       </aside>
@@ -246,7 +286,36 @@ export default function AdminLayout() {
             >
               <Menu size={18} />
             </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm admin-desktop-collapse-topbar-btn"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              title={sidebarCollapsed ? 'Expand Sidebar Navigation' : 'Minimize Sidebar Navigation'}
+              aria-label={sidebarCollapsed ? 'Expand Sidebar Navigation' : 'Minimize Sidebar Navigation'}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+            </button>
             <h1 className="admin-topbar__title">{pageTitle}</h1>
+
+            {!isChef ? (
+              <nav className="admin-top-tabs" aria-label="Dashboard Primary Tabs">
+                {DASHBOARD_TOP_TABS.map((tab) => {
+                  const TabIcon = tab.icon;
+                  return (
+                    <NavLink
+                      key={tab.to}
+                      to={tab.to}
+                      className={({ isActive }) =>
+                        `admin-top-tab ${isActive ? 'admin-top-tab--active' : ''}`
+                      }
+                    >
+                      <TabIcon size={15} />
+                      <span>{tab.label}</span>
+                    </NavLink>
+                  );
+                })}
+              </nav>
+            ) : null}
           </div>
 
           <div className="admin-topbar__right" style={{ position: 'relative' }}>

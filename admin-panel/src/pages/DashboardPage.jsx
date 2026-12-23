@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { LiveHmsTimer, LiveShortDuration, useSharedNowMs } from '../components/LiveTimers';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   UtensilsCrossed,
   CheckCircle2,
@@ -12,17 +12,14 @@ import {
   IndianRupee,
   Flame,
   Search,
-  RefreshCw,
   Wifi,
   WifiOff,
-  Check,
-  Info,
   X,
   Ban,
   CreditCard,
-  ChevronLeft,
-  ChevronRight,
   ExternalLink,
+  ThumbsUp,
+  Utensils,
 } from 'lucide-react';
 import { AVAILABILITY, isOrderBlockedAvailability } from '../../../../shared/constants/availability.js';
 import {
@@ -40,10 +37,9 @@ import {
   formatOrderDate,
   formatOrderDateTime,
   formatOrderTime,
+  formatOrderType,
   formatTableLabel,
-  resolveImageUrl,
 } from '../../../../shared/utils/formatters.js';
-import { API_BASE_URL } from '../api/client';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
 import { AvailabilityBadge } from '../components/StatusBadges';
@@ -97,11 +93,55 @@ function getItemPillStyle(status, isDelayed = false) {
   return { background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' };
 }
 
-function getKitchenSubLabel(orderStatus) {
-  if (orderStatus === ORDER_STATUS.READY) return 'Kitchen: Ready to Serve';
-  if (orderStatus === ORDER_STATUS.PREPARING) return 'Kitchen: Preparing';
-  if (orderStatus === ORDER_STATUS.ACCEPTED) return 'Kitchen: Queued';
-  return '';
+function getCompactStatusBadge(order) {
+  const st = order.orderStatus;
+  const isPaid = order.paymentStatus === PAYMENT_STATUS.PAID;
+  if (st === ORDER_STATUS.NEW || st === ORDER_STATUS.PENDING) {
+    return {
+      cls: 'live-status-pill--pending',
+      icon: Clock,
+      label: 'Awaiting Accept',
+      title: 'Awaiting Kitchen Acceptance',
+    };
+  }
+  if (st === ORDER_STATUS.READY) {
+    return {
+      cls: 'live-status-pill--accepted',
+      icon: Flame,
+      label: 'Kitchen Ready',
+      title: 'Order Accepted – Kitchen Ready to Serve',
+    };
+  }
+  if (st === ORDER_STATUS.PREPARING) {
+    return {
+      cls: 'live-status-pill--accepted',
+      icon: Flame,
+      label: 'Preparing',
+      title: 'Order Accepted – Kitchen Preparing',
+    };
+  }
+  if (st === ORDER_STATUS.ACCEPTED) {
+    return {
+      cls: 'live-status-pill--accepted',
+      icon: Flame,
+      label: 'Accepted • Queued',
+      title: 'Order Accepted – Sent to Kitchen',
+    };
+  }
+  if (st === ORDER_STATUS.SERVED || st === ORDER_STATUS.COMPLETED) {
+    return {
+      cls: 'live-status-pill--served',
+      icon: CheckCheck,
+      label: isPaid ? 'Served & Closed' : 'Served • Unpaid',
+      title: isPaid ? 'Served & Closed' : 'All Served – Awaiting Payment',
+    };
+  }
+  return {
+    cls: 'live-status-pill--rejected',
+    icon: Ban,
+    label: st,
+    title: order.cancelledReason || st,
+  };
 }
 
 function computeOrderTiming(order, nowMs) {
@@ -136,7 +176,7 @@ function computeOrderTiming(order, nowMs) {
   };
 }
 
-function FoodSnapshotTooltip({ order, onClose, thresholdMinutes = 8 }) {
+function FoodSnapshotTooltip({ order, onClose, thresholdMinutes = 8, listMaxHeight = 230 }) {
   const nowMs = useSharedNowMs(Boolean(order));
   if (!order) return null;
   const thresholdMs = Math.max(1, Number(thresholdMinutes || 8)) * 60 * 1000;
@@ -159,7 +199,7 @@ function FoodSnapshotTooltip({ order, onClose, thresholdMinutes = 8 }) {
         ) : null}
       </div>
 
-      <div className="food-tooltip-card__list">
+      <div className="food-tooltip-card__list" style={{ maxHeight: listMaxHeight }}>
         {(order.items || []).map((item, idx) => {
           const qty = Number(item.quantity || 1);
           const unitPrice = Number(item.unitPrice || 0);
@@ -182,10 +222,11 @@ function FoodSnapshotTooltip({ order, onClose, thresholdMinutes = 8 }) {
                 <span
                   style={{
                     ...getItemPillStyle(itemSt, isDelayed),
-                    fontSize: '0.68rem',
+                    fontSize: '0.66rem',
                     fontWeight: 700,
-                    padding: '0.1rem 0.42rem',
+                    padding: '0.08rem 0.4rem',
                     borderRadius: 999,
+                    flexShrink: 0,
                   }}
                 >
                   {isDelayed && itemSt === ITEM_STATUS.READY ? 'DELAYED' : ITEM_STATUS_LABELS[itemSt] || itemSt}
@@ -194,11 +235,12 @@ function FoodSnapshotTooltip({ order, onClose, thresholdMinutes = 8 }) {
               <div className="food-tooltip-card__meta">
                 <span>Price: <strong>{formatCurrency(unitPrice)}</strong></span>
                 <span>Total: <strong>{formatCurrency(itemTotal)}</strong></span>
-              </div>
-              <div style={{ fontSize: '0.69rem', color: isDelayed ? '#b91c1c' : 'var(--text-secondary)', marginTop: 2 }}>
-                {item.kitchenReadyAt ? `Ready: ${formatOrderTime(item.kitchenReadyAt)}` : 'Not Ready yet'}
-                {item.servedAt ? ` • Served: ${formatOrderTime(item.servedAt)}` : ''}
-                {Number.isFinite(readyMs) ? ` • Wait: ${formatWaitDurationShort(waitMs)}` : ''}
+                {item.kitchenReadyAt ? (
+                  <span style={{ color: isDelayed ? '#b91c1c' : 'var(--text-secondary)' }}>
+                    Ready {formatOrderTime(item.kitchenReadyAt)}
+                    {Number.isFinite(readyMs) ? ` (${formatWaitDurationShort(waitMs)})` : ''}
+                  </span>
+                ) : null}
               </div>
             </div>
           );
@@ -219,32 +261,107 @@ function FoodSnapshotTooltip({ order, onClose, thresholdMinutes = 8 }) {
   );
 }
 
-function FoodCellTrigger({ order, thresholdMinutes, children }) {
-  const [hovered, setHovered] = useState(false);
+function FoodCellTrigger({ order, thresholdMinutes, onPin, children }) {
+  const triggerRef = useRef(null);
+  const [popoverPos, setPopoverPos] = useState(null);
+
+  const openPopover = () => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth || 1380;
+    const vh = window.innerHeight || 860;
+    const width = Math.min(340, Math.max(240, vw - 16));
+    const itemCount = Math.max(1, (order?.items || []).length);
+    const estimatedTooltipH = Math.min(vh - 24, 108 + itemCount * 56 + (order?.customerNote ? 36 : 0));
+    const canPlaceLeftOfRail = rect.left >= width + 24;
+
+    if (canPlaceLeftOfRail) {
+      const left = Math.max(8, rect.left - width - 12);
+      const top = Math.max(8, Math.min(rect.top - 10, vh - estimatedTooltipH - 12));
+      setPopoverPos({
+        left,
+        top,
+        bottom: undefined,
+        width,
+        listMaxHeight: Math.max(180, vh - 110),
+      });
+      return;
+    }
+
+    const left = Math.max(8, Math.min(rect.right - width, vw - width - 8));
+    const spaceBelow = vh - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    const placeAbove = spaceBelow < 240 && spaceAbove > spaceBelow;
+    const maxH = Math.max(160, Math.min(420, placeAbove ? spaceAbove : spaceBelow));
+    setPopoverPos({
+      left,
+      top: placeAbove ? undefined : rect.bottom + 4,
+      bottom: placeAbove ? vh - rect.top + 4 : undefined,
+      width,
+      listMaxHeight: Math.max(120, maxH - 80),
+    });
+  };
+
   return (
     <div
+      ref={triggerRef}
       className="food-cell-trigger"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={openPopover}
+      onMouseLeave={() => setPopoverPos(null)}
     >
-      {children}
-      {hovered ? (
-        <FoodSnapshotTooltip order={order} thresholdMinutes={thresholdMinutes} />
+      <button
+        type="button"
+        className="food-cell-button"
+        onClick={onPin}
+        aria-label={`View food snapshot details for ${order.orderCode}`}
+      >
+        {children}
+      </button>
+      {popoverPos ? (
+        <div
+          className="food-tooltip-floating"
+          style={{
+            position: 'fixed',
+            left: popoverPos.left,
+            top: popoverPos.top,
+            bottom: popoverPos.bottom,
+            width: popoverPos.width,
+            zIndex: 1100,
+            pointerEvents: 'none',
+          }}
+        >
+          <FoodSnapshotTooltip
+            order={order}
+            thresholdMinutes={thresholdMinutes}
+            listMaxHeight={popoverPos.listMaxHeight}
+          />
+        </div>
       ) : null}
     </div>
   );
 }
 
 const LIVE_STATUS_FILTERS = [
-  { key: 'ALL', label: 'All Orders' },
-  { key: 'PENDING', label: 'Pending Acceptance' },
-  { key: 'ACCEPTED', label: 'Order Accepted – Sent to Kitchen' },
-  { key: 'SERVED', label: 'Served' },
-  { key: 'PAID', label: 'Paid' },
-  { key: 'ACTIVE_ONLY', label: 'Active Workflow Only' },
+  { key: 'ACTIVE', label: 'Active Orders' },
+  { key: 'PENDING', label: 'Pending Orders' },
 ];
 
+function isOrderActiveWorkflow(order) {
+  const st = order.orderStatus;
+  if (st === ORDER_STATUS.CANCELLED || st === ORDER_STATUS.REJECTED) {
+    return false;
+  }
+  const isPaid = order.paymentStatus === PAYMENT_STATUS.PAID;
+  const isServed = st === ORDER_STATUS.SERVED || st === ORDER_STATUS.COMPLETED;
+  if (isPaid && (isServed || Boolean(order.sessionClosedAt))) {
+    return false;
+  }
+  return true;
+}
+
 export default function DashboardPage() {
+  const navigate = useNavigate();
   const {
     products,
     categories,
@@ -252,10 +369,7 @@ export default function DashboardPage() {
     settings,
     activeNotifications = [],
     acknowledgeNotification,
-    loadingData,
     realtimeStatus,
-    lastSyncedAt,
-    refreshAllData,
     updateOrderStatus,
     markOrderPaid,
     showToast,
@@ -266,21 +380,17 @@ export default function DashboardPage() {
   // Integrated drilldown panel: null | 'REVENUE' | 'PRODUCTS_ALL' | 'PRODUCTS_AVAILABLE' | 'PRODUCTS_LIMITED' | 'PRODUCTS_UNAVAILABLE'
   const [activeDrilldown, setActiveDrilldown] = useState(null);
 
-  // Live Orders table controls
-  const [orderStatusFilter, setOrderStatusFilter] = useState('ALL');
+  // Live Orders controls: only Active Orders, Pending Orders & Search
+  const [orderStatusFilter, setOrderStatusFilter] = useState('ACTIVE');
   const [orderSearch, setOrderSearch] = useState('');
-  const [dateFilterMode, setDateFilterMode] = useState('ALL'); // 'ALL' | 'TODAY' | 'YESTERDAY' | 'CUSTOM'
-  const [customDate, setCustomDate] = useState(() => getLocalDateKey(new Date().toISOString()));
-  const [orderSortMode, setOrderSortMode] = useState('ACTIVE_FIRST'); // 'ACTIVE_FIRST' | 'NEWEST'
-  const [ordersPage, setOrdersPage] = useState(1);
-  const [ordersPageSize, setOrdersPageSize] = useState(20);
 
   // Tap product snapshot popover (hover is isolated per-row inside FoodCellTrigger)
   const [pinnedFoodOrder, setPinnedFoodOrder] = useState(null);
 
-  // Action busy guard & reject confirm modal
+  // Action busy guard & reject/cancel confirm modal
   const [busyOrderId, setBusyOrderId] = useState('');
-  const [rejectConfirmOrder, setRejectConfirmOrder] = useState(null);
+  const actionInFlightRef = useRef(new Set());
+  const [confirmAction, setConfirmAction] = useState(null); // { order, targetStatus: 'REJECTED' | 'CANCELLED' }
 
   const normalizedOrders = useMemo(
     () =>
@@ -296,10 +406,18 @@ export default function DashboardPage() {
     let availableProducts = 0;
     let limitedProducts = 0;
     let unavailableProducts = 0;
+    let activatedProducts = 0;
+    let hiddenProducts = 0;
+    let pendingProducts = 0;
     for (const p of products) {
+      const isHidden = p.isVisible === false;
+      const isBlocked = isOrderBlockedAvailability(p.availability);
       if (p.availability === AVAILABILITY.AVAILABLE) availableProducts += 1;
       else if (p.availability === AVAILABILITY.LIMITED) limitedProducts += 1;
-      if (isOrderBlockedAvailability(p.availability)) unavailableProducts += 1;
+      if (isBlocked) unavailableProducts += 1;
+      if (!isHidden) activatedProducts += 1;
+      else hiddenProducts += 1;
+      if (isHidden || isBlocked) pendingProducts += 1;
     }
 
     let awaitingAcceptanceOrders = 0;
@@ -342,6 +460,9 @@ export default function DashboardPage() {
       availableProducts,
       limitedProducts,
       unavailableProducts,
+      activatedProducts,
+      hiddenProducts,
+      pendingProducts,
       totalOrders: normalizedOrders.length,
       pendingOrders: awaitingAcceptanceOrders + activeKitchenOrders,
       awaitingAcceptanceOrders,
@@ -358,6 +479,12 @@ export default function DashboardPage() {
 
   const drilldownProducts = useMemo(() => {
     if (!activeDrilldown || activeDrilldown === 'REVENUE') return [];
+    if (activeDrilldown === 'PRODUCTS_ACTIVATED') {
+      return products.filter((p) => p.isVisible !== false);
+    }
+    if (activeDrilldown === 'PRODUCTS_PENDING') {
+      return products.filter((p) => p.isVisible === false || isOrderBlockedAvailability(p.availability));
+    }
     if (activeDrilldown === 'PRODUCTS_AVAILABLE') {
       return products.filter((p) => p.availability === AVAILABILITY.AVAILABLE);
     }
@@ -381,55 +508,31 @@ export default function DashboardPage() {
     [normalizedOrders]
   );
 
+  const liveFilterCounts = useMemo(() => {
+    let active = 0;
+    let pending = 0;
+    for (const ord of normalizedOrders) {
+      if (!isOrderActiveWorkflow(ord)) continue;
+      active += 1;
+      if (ord.orderStatus === ORDER_STATUS.NEW || ord.orderStatus === ORDER_STATUS.PENDING) {
+        pending += 1;
+      }
+    }
+    return { active, pending };
+  }, [normalizedOrders]);
+
   const filteredLiveOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
-    const todayDate = new Date();
-    const todayKey = getLocalDateKey(todayDate.toISOString());
-    const yestDate = new Date(todayDate);
-    yestDate.setDate(yestDate.getDate() - 1);
-    const yesterdayKey = getLocalDateKey(yestDate.toISOString());
 
     const list = normalizedOrders.filter((order) => {
-      if (orderStatusFilter === 'PENDING') {
-        if (![ORDER_STATUS.NEW, ORDER_STATUS.PENDING].includes(order.orderStatus)) {
-          return false;
-        }
-      } else if (orderStatusFilter === 'ACCEPTED') {
-        if (!CHEF_VISIBLE_STATUSES.includes(order.orderStatus)) {
-          return false;
-        }
-      } else if (orderStatusFilter === 'SERVED') {
-        if (
-          order.orderStatus !== ORDER_STATUS.SERVED &&
-          order.orderStatus !== ORDER_STATUS.COMPLETED
-        ) {
-          return false;
-        }
-      } else if (orderStatusFilter === 'PAID') {
-        if (order.paymentStatus !== PAYMENT_STATUS.PAID) {
-          return false;
-        }
-      } else if (orderStatusFilter === 'ACTIVE_ONLY') {
-        if (
-          ![ORDER_STATUS.NEW, ORDER_STATUS.PENDING, ...CHEF_VISIBLE_STATUSES].includes(
-            order.orderStatus
-          ) &&
-          order.paymentStatus === PAYMENT_STATUS.PAID
-        ) {
-          return false;
-        }
-        if (
-          [ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED].includes(order.orderStatus)
-        ) {
-          return false;
-        }
+      if (!isOrderActiveWorkflow(order)) {
+        return false;
       }
 
-      if (dateFilterMode !== 'ALL') {
-        const orderKey = getLocalDateKey(order.createdAt);
-        if (dateFilterMode === 'TODAY' && orderKey !== todayKey) return false;
-        if (dateFilterMode === 'YESTERDAY' && orderKey !== yesterdayKey) return false;
-        if (dateFilterMode === 'CUSTOM' && customDate && orderKey !== customDate) return false;
+      if (orderStatusFilter === 'PENDING') {
+        if (order.orderStatus !== ORDER_STATUS.NEW && order.orderStatus !== ORDER_STATUS.PENDING) {
+          return false;
+        }
       }
 
       if (q) {
@@ -441,6 +544,7 @@ export default function DashboardPage() {
           String(order.assignedWaiterId || '').toLowerCase().includes(q) ||
           String(order.assignedWaiterName || '').toLowerCase().includes(q) ||
           String(order.customerName || '').toLowerCase().includes(q) ||
+          String(order.billGroupName || '').toLowerCase().includes(q) ||
           (order.items || []).some((it) => String(it.productName || '').toLowerCase().includes(q));
         if (!hit) return false;
       }
@@ -448,41 +552,11 @@ export default function DashboardPage() {
       return true;
     });
 
-    const isOrderStillLive = (ord) =>
-      [ORDER_STATUS.NEW, ORDER_STATUS.PENDING, ...CHEF_VISIBLE_STATUSES].includes(
-        ord.orderStatus
-      ) ||
-      (ord.paymentStatus !== PAYMENT_STATUS.PAID &&
-        ![ORDER_STATUS.CANCELLED, ORDER_STATUS.REJECTED].includes(ord.orderStatus));
-
-    return [...list].sort((a, b) => {
-      if (orderSortMode === 'ACTIVE_FIRST') {
-        const liveDiff = (isOrderStillLive(b) ? 1 : 0) - (isOrderStillLive(a) ? 1 : 0);
-        if (liveDiff !== 0) return liveDiff;
-      }
-      return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
-    });
-  }, [normalizedOrders, orderStatusFilter, dateFilterMode, customDate, orderSearch, orderSortMode]);
-
-  useEffect(() => {
-    setOrdersPage(1);
-  }, [orderStatusFilter, orderSearch, dateFilterMode, customDate, orderSortMode, ordersPageSize]);
-
-  const totalOrderPages =
-    ordersPageSize === 'ALL'
-      ? 1
-      : Math.max(1, Math.ceil(filteredLiveOrders.length / Number(ordersPageSize)));
-  const safeOrderPage = Math.min(ordersPage, totalOrderPages);
-
-  const visibleLiveOrders = useMemo(() => {
-    if (ordersPageSize === 'ALL') return filteredLiveOrders;
-    const size = Number(ordersPageSize);
-    const start = (safeOrderPage - 1) * size;
-    return filteredLiveOrders.slice(start, start + size);
-  }, [filteredLiveOrders, safeOrderPage, ordersPageSize]);
+    return [...list].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  }, [normalizedOrders, orderStatusFilter, orderSearch]);
 
   const focusLiveOrdersFilter = (filterKey) => {
-    setOrderStatusFilter(filterKey);
+    setOrderStatusFilter(filterKey === 'PENDING' ? 'PENDING' : 'ACTIVE');
     setActiveDrilldown(null);
     const el = document.getElementById('home-live-orders-section');
     if (el) {
@@ -491,638 +565,264 @@ export default function DashboardPage() {
   };
 
   const handleAcceptOrder = async (order) => {
-    if (busyOrderId === order._id) return;
-    setBusyOrderId(order._id);
+    const oid = String(order?._id || '');
+    if (!oid || busyOrderId === oid || actionInFlightRef.current.has(oid)) return;
+    actionInFlightRef.current.add(oid);
+    setBusyOrderId(oid);
     try {
-      await updateOrderStatus(order._id, ORDER_STATUS.ACCEPTED);
+      await updateOrderStatus(oid, ORDER_STATUS.ACCEPTED);
     } catch (err) {
       showToast(err.message || 'Unable to accept order.', 'error');
     } finally {
+      actionInFlightRef.current.delete(oid);
       setBusyOrderId('');
     }
   };
 
   const handleMarkServed = async (order) => {
-    if (busyOrderId === order._id) return;
-    setBusyOrderId(order._id);
+    const oid = String(order?._id || '');
+    if (!oid || busyOrderId === oid || actionInFlightRef.current.has(oid)) return;
+    actionInFlightRef.current.add(oid);
+    setBusyOrderId(oid);
     try {
-      await updateOrderStatus(order._id, ORDER_STATUS.SERVED);
+      await updateOrderStatus(oid, ORDER_STATUS.SERVED);
     } catch (err) {
-      showToast(err.message || 'Unable to mark order served.', 'error');
+      showToast(err.message || 'Unable to mark order completed.', 'error');
     } finally {
+      actionInFlightRef.current.delete(oid);
       setBusyOrderId('');
     }
   };
 
   const handleVerifyPaid = async (order) => {
-    if (busyOrderId === order._id) return;
-    setBusyOrderId(order._id);
+    const oid = String(order?._id || '');
+    if (!oid || busyOrderId === oid || actionInFlightRef.current.has(oid)) return;
+    actionInFlightRef.current.add(oid);
+    setBusyOrderId(oid);
     try {
-      await markOrderPaid(order._id);
+      await markOrderPaid(oid);
     } catch (err) {
-      showToast(err.message || 'Unable to confirm verified payment.', 'error');
+      showToast(err.message || 'Unable to confirm payment.', 'error');
     } finally {
+      actionInFlightRef.current.delete(oid);
       setBusyOrderId('');
     }
   };
 
-  const handleConfirmReject = async () => {
-    if (!rejectConfirmOrder || busyOrderId) return;
-    setBusyOrderId(rejectConfirmOrder._id);
+  const handleConfirmRejectOrCancel = async () => {
+    if (!confirmAction?.order?._id || busyOrderId) return;
+    const oid = String(confirmAction.order._id);
+    if (actionInFlightRef.current.has(oid)) return;
+    actionInFlightRef.current.add(oid);
+    setBusyOrderId(oid);
     try {
-      await updateOrderStatus(rejectConfirmOrder._id, ORDER_STATUS.REJECTED);
-      setRejectConfirmOrder(null);
+      await updateOrderStatus(oid, confirmAction.targetStatus);
+      setConfirmAction(null);
     } catch (err) {
-      showToast(err.message || 'Unable to reject order.', 'error');
+      showToast(err.message || 'Unable to update order.', 'error');
     } finally {
+      actionInFlightRef.current.delete(oid);
       setBusyOrderId('');
     }
   };
 
-  const renderOrderStatusColumn = (order) => {
-    const st = order.orderStatus;
+  const renderCompactStatusRow = (order, timing) => {
+    const badgeInfo = getCompactStatusBadge(order);
+    const StatusIcon = badgeInfo.icon;
     const isPaid = order.paymentStatus === PAYMENT_STATUS.PAID;
-    const isKitchenStage = CHEF_VISIBLE_STATUSES.includes(st);
-    const isServed = st === ORDER_STATUS.SERVED || st === ORDER_STATUS.COMPLETED;
     const isCancelledOrRejected =
-      st === ORDER_STATUS.CANCELLED || st === ORDER_STATUS.REJECTED;
-    const isAwaitingAccept = st === ORDER_STATUS.NEW || st === ORDER_STATUS.PENDING;
+      order.orderStatus === ORDER_STATUS.CANCELLED ||
+      order.orderStatus === ORDER_STATUS.REJECTED;
 
     return (
-      <div className="live-status-stack">
-        {isAwaitingAccept ? (
-          <span className="live-status-pill live-status-pill--pending">
-            <Clock size={12} /> AWAITING KITCHEN ACCEPTANCE
+      <div className="home-live-card__status-row">
+        <div className="home-live-card__status-left">
+          <span
+            className={`live-status-pill ${badgeInfo.cls}`}
+            title={badgeInfo.title}
+          >
+            <StatusIcon size={10} /> {badgeInfo.label}
           </span>
-        ) : null}
-
-        {isKitchenStage ? (
-          <>
-            <span className="live-status-pill live-status-pill--accepted">
-              <Flame size={12} /> ORDER ACCEPTED – SENT TO KITCHEN
+          {!isCancelledOrRejected ? (
+            <span
+              className={`home-live-card__pay ${
+                isPaid ? 'home-live-card__pay--paid' : 'home-live-card__pay--unpaid'
+              }`}
+            >
+              {isPaid ? `Paid (${order.paymentMethod || 'CASH'})` : `Unpaid (${order.paymentMethod || 'CASH'})`}
             </span>
-            <span className="live-status-subpill">{getKitchenSubLabel(st)}</span>
-          </>
-        ) : null}
-
-        {isServed ? (
-          <span className="live-status-pill live-status-pill--served">
-            <CheckCheck size={12} /> {isPaid ? 'SERVED & CLOSED' : 'ALL SERVED • AWAITING PAYMENT'}
-          </span>
-        ) : null}
-
-        {isCancelledOrRejected ? (
-          <>
-            <span className="live-status-pill live-status-pill--rejected">
-              <Ban size={12} /> {st}
-            </span>
-            {order.cancelledReason ? (
-              <span className="live-status-subpill" title={order.cancelledReason}>
-                {order.cancelledReason}
-              </span>
-            ) : null}
-          </>
-        ) : null}
-
-        {!isCancelledOrRejected ? (
-          isPaid ? (
-            <span className="live-status-pill live-status-pill--paid">
-              <CheckCircle2 size={12} /> PAID ({order.paymentMethod || 'VERIFIED'})
-            </span>
-          ) : (
-            <span className="live-status-subpill live-status-subpill--unpaid">
-              Payment Pending ({order.paymentMethod || 'CASH'})
-            </span>
-          )
-        ) : null}
+          ) : null}
+        </div>
+        <LiveHmsTimer
+          startIso={timing.startIso}
+          endIso={timing.endIso}
+          isTerminal={timing.isTerminal}
+          className={`live-timer-readout home-live-card__timer ${
+            timing.isTerminal
+              ? 'live-timer-readout--done'
+              : timing.isAwaitingAcceptance
+                ? 'live-timer-readout--waiting'
+                : 'live-timer-readout--running'
+          }`}
+        />
       </div>
     );
   };
 
   return (
     <div className="home-dashboard-wrap">
-      {/* TOP ROW — TWO MAIN CARDS: TOP LEFT Pending Orders, TOP RIGHT Total Orders */}
-      <div className="home-top-pair-grid">
-        <button
-          type="button"
-          className={`card kpi-card kpi-card--hero-left kpi-card--interactive ${
-            orderStatusFilter === 'ACTIVE_ONLY' || orderStatusFilter === 'PENDING'
-              ? 'kpi-card--selected'
-              : ''
-          }`}
-          onClick={() => focusLiveOrdersFilter(stats.awaitingAcceptanceOrders > 0 ? 'PENDING' : 'ACTIVE_ONLY')}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Pending Orders</span>
-            <span className="kpi-card__icon" style={{ background: '#ffedd5', color: '#c2410c' }}>
-              <Clock size={19} />
-            </span>
-          </div>
-          <div className="kpi-card__value">{stats.pendingOrders}</div>
-          <div className="kpi-card__sub">
-            {stats.awaitingAcceptanceOrders} awaiting accept • {stats.activeOrders} active in kitchen
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card kpi-card--hero-right kpi-card--interactive ${
-            orderStatusFilter === 'ALL' ? 'kpi-card--selected' : ''
-          }`}
-          onClick={() => focusLiveOrdersFilter('ALL')}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Total Orders</span>
-            <span className="kpi-card__icon">
-              <ClipboardList size={19} />
-            </span>
-          </div>
-          <div className="kpi-card__value">{stats.totalOrders}</div>
-          <div className="kpi-card__sub">
-            {stats.completedOrders} served/completed • {stats.paidOrdersCount} paid
-          </div>
-        </button>
-      </div>
-
-      {/* SECONDARY SUMMARY: Order Performance + Revenue + Product Performance */}
-      <div className="home-summary-grid">
-        <button
-          type="button"
-          className={`card kpi-card kpi-card--interactive ${orderStatusFilter === 'SERVED' ? 'kpi-card--selected' : ''}`}
-          onClick={() => focusLiveOrdersFilter('SERVED')}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Completed Orders</span>
-            <span className="kpi-card__icon" style={{ background: '#dcfce7', color: '#15803d' }}>
-              <CheckCheck size={17} />
-            </span>
-          </div>
-          <div className="kpi-card__value">{stats.completedOrders}</div>
-          <div className="kpi-card__sub">Served to dining tables</div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card kpi-card--interactive ${orderStatusFilter === 'ACCEPTED' ? 'kpi-card--selected' : ''}`}
-          onClick={() => focusLiveOrdersFilter('ACCEPTED')}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Active Orders</span>
-            <span className="kpi-card__icon" style={{ background: '#dbeafe', color: '#1d4ed8' }}>
-              <Flame size={17} />
-            </span>
-          </div>
-          <div className="kpi-card__value">{stats.activeOrders}</div>
-          <div className="kpi-card__sub">Accepted &amp; in kitchen workflow</div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card kpi-card--interactive ${activeDrilldown === 'REVENUE' ? 'kpi-card--selected' : ''}`}
-          onClick={() => setActiveDrilldown((cur) => (cur === 'REVENUE' ? null : 'REVENUE'))}
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Revenue Summary (Paid)</span>
-            <span className="kpi-card__icon" style={{ background: '#dcfce7', color: '#15803d' }}>
-              <IndianRupee size={17} />
-            </span>
-          </div>
-          <div className="kpi-card__value">{formatCurrency(stats.paidRevenue)}</div>
-          <div className="kpi-card__sub">
-            Today: {formatCurrency(stats.todayPaidRevenue)} • Pending: {formatCurrency(stats.pendingRevenue)}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card kpi-card--interactive ${activeDrilldown === 'PRODUCTS_ALL' ? 'kpi-card--selected' : ''}`}
-          onClick={() =>
-            setActiveDrilldown((cur) => (cur === 'PRODUCTS_ALL' ? null : 'PRODUCTS_ALL'))
-          }
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Total Products</span>
-            <span className="kpi-card__icon">
-              <UtensilsCrossed size={17} />
-            </span>
-          </div>
-          <div className="kpi-card__value">{stats.totalProducts}</div>
-          <div className="kpi-card__sub">Across {categories.length} categories</div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card kpi-card--interactive ${activeDrilldown === 'PRODUCTS_AVAILABLE' ? 'kpi-card--selected' : ''}`}
-          onClick={() =>
-            setActiveDrilldown((cur) =>
-              cur === 'PRODUCTS_AVAILABLE' ? null : 'PRODUCTS_AVAILABLE'
-            )
-          }
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Available Products</span>
-            <span className="kpi-card__icon" style={{ background: '#dcfce7', color: '#15803d' }}>
-              <CheckCircle2 size={17} />
-            </span>
-          </div>
-          <div className="kpi-card__value">{stats.availableProducts}</div>
-          <div className="kpi-card__sub">Ready for dine-in ordering</div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card kpi-card--interactive ${activeDrilldown === 'PRODUCTS_LIMITED' ? 'kpi-card--selected' : ''}`}
-          onClick={() =>
-            setActiveDrilldown((cur) => (cur === 'PRODUCTS_LIMITED' ? null : 'PRODUCTS_LIMITED'))
-          }
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Limited Stock</span>
-            <span className="kpi-card__icon" style={{ background: '#ffedd5', color: '#c2410c' }}>
-              <AlertTriangle size={17} />
-            </span>
-          </div>
-          <div className="kpi-card__value">{stats.limitedProducts}</div>
-          <div className="kpi-card__sub">Low inventory warning</div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card kpi-card--interactive ${activeDrilldown === 'PRODUCTS_UNAVAILABLE' ? 'kpi-card--selected' : ''}`}
-          onClick={() =>
-            setActiveDrilldown((cur) =>
-              cur === 'PRODUCTS_UNAVAILABLE' ? null : 'PRODUCTS_UNAVAILABLE'
-            )
-          }
-        >
-          <div className="kpi-card__top">
-            <span className="kpi-card__label">Unavailable Products</span>
-            <span className="kpi-card__icon" style={{ background: '#fee2e2', color: '#b91c1c' }}>
-              <XCircle size={17} />
-            </span>
-          </div>
-          <div className="kpi-card__value">{stats.unavailableProducts}</div>
-          <div className="kpi-card__sub">Unavailable / Out of Stock</div>
-        </button>
-      </div>
-
-      {/* INTEGRATED DRILLDOWN PANEL (Product Snapshot OR Verified Revenue Breakdown) */}
-      {activeDrilldown ? (
-        <section className="card home-drilldown-panel" aria-label="Dashboard Summary Details">
-          <div className="home-drilldown-panel__head">
-            <div>
-              <strong style={{ color: 'var(--brand-navy)', fontSize: '1rem' }}>
-                {activeDrilldown === 'REVENUE'
-                  ? 'Verified Revenue & Payment Report'
-                  : activeDrilldown === 'PRODUCTS_AVAILABLE'
-                    ? `Available Products (${drilldownProducts.length})`
-                    : activeDrilldown === 'PRODUCTS_LIMITED'
-                      ? `Limited Stock Products (${drilldownProducts.length})`
-                      : activeDrilldown === 'PRODUCTS_UNAVAILABLE'
-                        ? `Unavailable / Out of Stock Products (${drilldownProducts.length})`
-                        : `All Catalog Products (${drilldownProducts.length})`}
-              </strong>
-              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                {activeDrilldown === 'REVENUE'
-                  ? 'Counts only verified PAID records in MongoDB Atlas. Unpaid orders are separated as pending receivable.'
-                  : 'Click Edit in Product Management to modify any dish.'}
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-              {activeDrilldown === 'REVENUE' ? (
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => focusLiveOrdersFilter('PAID')}
-                >
-                  Filter Live Table: Paid Orders
-                </button>
-              ) : (
-                <Link to="/products" className="btn btn-primary btn-sm">
-                  <ExternalLink size={13} /> Open Product Management
-                </Link>
-              )}
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setActiveDrilldown(null)}
-              >
-                <X size={15} /> Close
-              </button>
-            </div>
-          </div>
-
-          {activeDrilldown === 'REVENUE' ? (
-            <div className="home-revenue-breakdown">
-              <div className="home-rev-stat">
-                <span>Total Verified Paid Revenue</span>
-                <strong>{formatCurrency(stats.paidRevenue)}</strong>
-              </div>
-              <div className="home-rev-stat">
-                <span>Today&apos;s Paid Revenue</span>
-                <strong>{formatCurrency(stats.todayPaidRevenue)}</strong>
-              </div>
-              <div className="home-rev-stat">
-                <span>Completed Paid Orders</span>
-                <strong>{stats.paidOrdersCount} orders</strong>
-              </div>
-              <div className="home-rev-stat">
-                <span>Pending Payment Receivable</span>
-                <strong style={{ color: '#c2410c' }}>
-                  {formatCurrency(stats.pendingRevenue)} ({stats.unpaidOrdersCount} unpaid)
-                </strong>
-              </div>
-              <div style={{ gridColumn: '1 / -1', marginTop: '0.25rem' }}>
-                <div className="data-table-wrap" style={{ maxHeight: 220, overflowY: 'auto' }}>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Order #</th>
-                        <th>Table</th>
-                        <th>Method</th>
-                        <th>Paid At</th>
-                        <th style={{ textAlign: 'right' }}>Verified Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {paidOrdersBreakdown.slice(0, 15).map((ord) => (
-                        <tr key={ord._id}>
-                          <td><strong>{ord.orderCode}</strong></td>
-                          <td>{formatTableLabel(ord.tableNumber, ord.orderType)}</td>
-                          <td><span className="badge badge-navy">{ord.paymentMethod}</span></td>
-                          <td style={{ fontSize: '0.8rem' }}>{formatOrderDateTime(ord.paidAt || ord.createdAt)}</td>
-                          <td style={{ textAlign: 'right' }}><strong>{formatCurrency(ord.totalAmount)}</strong></td>
-                        </tr>
-                      ))}
-                      {paidOrdersBreakdown.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
-                            No verified paid orders recorded yet.
-                          </td>
-                        </tr>
-                      ) : null}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="data-table-wrap" style={{ maxHeight: 280, overflowY: 'auto' }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Product</th>
-                    <th>Category</th>
-                    <th>Price</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {drilldownProducts.map((p) => (
-                    <tr key={p._id}>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-                          {p.imageUrl ? (
-                            <img
-                              src={resolveImageUrl(p.imageUrl, API_BASE_URL)}
-                              alt={p.productName}
-                              style={{ width: 38, height: 30, borderRadius: 6, objectFit: 'cover' }}
-                            />
-                          ) : null}
-                          <div>
-                            <strong style={{ color: 'var(--brand-navy)' }}>{p.productName}</strong>
-                            <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
-                              {p.productId}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td>{p.categoryId?.name || '—'}</td>
-                      <td><strong>{formatCurrency(p.price)}</strong></td>
-                      <td><AvailabilityBadge availability={p.availability} /></td>
-                    </tr>
-                  ))}
-                  {drilldownProducts.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
-                        No products in this status category.
-                      </td>
-                    </tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
-          )}
+      <div className="home-split-grid">
+        {/* LEFT SECTION — 75% WIDTH: CLEAN TAKEAWAY WORKSPACE */}
+        <section className="card home-takeaway-panel" aria-label="Takeaway Workspace">
+          <header className="home-takeaway-panel__header">
+            <h2 className="home-takeaway-panel__title">Takeaway</h2>
+          </header>
+          <div className="home-takeaway-panel__workspace" />
         </section>
-      ) : null}
 
-      {/* MAIN HOME SECTION: LIVE ORDERS CONTROL TABLE */}
-      <section id="home-live-orders-section" className="card live-orders-panel">
-        <div className="live-orders-panel__header">
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <h2 className="live-orders-panel__title">LIVE ORDERS</h2>
-              <span
-                className={`badge ${
-                  realtimeStatus === 'connected' ? 'badge-available' : 'badge-limited'
-                }`}
-              >
-                {realtimeStatus === 'connected' ? <Wifi size={12} /> : <WifiOff size={12} />}
-                {realtimeStatus === 'connected'
-                  ? 'Live Sync Active'
-                  : 'Reconnecting • Auto-Polling'}
-              </span>
-              {lastSyncedAt ? (
-                <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
-                  Synced {formatOrderTime(lastSyncedAt)}
-                </span>
-              ) : null}
-            </div>
-            <p className="live-orders-panel__sub">
-              Real-time monitoring across Waiter submissions, Kitchen workflow, Serving &amp; Verified Payments. Hover or tap food items for snapshot prices.
-            </p>
-          </div>
-
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              onClick={() => refreshAllData({ notify: true })}
-              disabled={loadingData}
-            >
-              <RefreshCw size={14} /> {loadingData ? 'Syncing...' : 'Sync Now'}
-            </button>
-          </div>
-        </div>
-
-        {/* Search, Date & Status Filter Bar */}
-        {activeNotifications.length > 0 ? (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.45rem',
-              padding: '0.75rem 0.9rem',
-              marginBottom: '0.75rem',
-              borderRadius: 'var(--radius-sm)',
-              background: '#fffbeb',
-              border: '1px solid #fde68a',
-            }}
-            aria-label="Active Delay and Payment Alerts"
-          >
-            {activeNotifications.map((n) => {
-              const isDelay = n.type === NOTIFICATION_TYPES.FOOD_SERVING_DELAY;
-              return (
-                <div
-                  key={n._id}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '0.6rem',
-                    flexWrap: 'wrap',
-                    padding: '0.45rem 0.65rem',
-                    borderRadius: 6,
-                    background: isDelay ? '#fef2f2' : '#FFFFFF',
-                    border: `1px solid ${isDelay ? '#fecaca' : '#fde68a'}`,
-                    fontSize: '0.82rem',
-                  }}
+        {/* RIGHT SECTION — 25% WIDTH: LIVE ORDERS (TOP) + DASHBOARD SUMMARY (BELOW) */}
+        <div className="home-right-rail">
+          {/* TOP SECTION: LIVE ORDERS MANAGEMENT */}
+          <section id="home-live-orders-section" className="card live-orders-panel">
+            <div className="live-orders-panel__header live-orders-panel__header--compact">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <h2 className="live-orders-panel__title" style={{ fontSize: '0.96rem' }}>LIVE ORDERS</h2>
+                <span
+                  className={`badge ${
+                    realtimeStatus === 'connected' ? 'badge-available' : 'badge-limited'
+                  }`}
+                  style={{ fontSize: '0.64rem', padding: '0.12rem 0.42rem' }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span
-                      className={`badge ${isDelay ? 'badge-unavailable' : 'badge-limited'}`}
-                      style={{ fontSize: '0.68rem' }}
+                  {realtimeStatus === 'connected' ? <Wifi size={10} /> : <WifiOff size={10} />}
+                  {realtimeStatus === 'connected' ? 'Live' : 'Polling'}
+                </span>
+              </div>
+              <span style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                {filteredLiveOrders.length} showing
+              </span>
+            </div>
+
+            {activeNotifications.length > 0 ? (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.3rem',
+                  padding: '0.45rem 0.65rem',
+                  borderBottom: '1px solid #fde68a',
+                  background: '#fffbeb',
+                }}
+                aria-label="Active Delay and Payment Alerts"
+              >
+                {activeNotifications.map((n) => {
+                  const isDelay = n.type === NOTIFICATION_TYPES.FOOD_SERVING_DELAY;
+                  return (
+                    <div
+                      key={n._id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                        flexWrap: 'wrap',
+                        padding: '0.28rem 0.45rem',
+                        borderRadius: 6,
+                        background: isDelay ? '#fef2f2' : '#FFFFFF',
+                        border: `1px solid ${isDelay ? '#fecaca' : '#fde68a'}`,
+                        fontSize: '0.7rem',
+                      }}
                     >
-                      {n.title}
-                    </span>
-                    <strong style={{ color: 'var(--brand-navy)' }}>{n.message}</strong>
-                    {isDelay && n.kitchenReadyAt ? (
-                      <span style={{ color: '#b91c1c', fontWeight: 700, fontSize: '0.76rem' }}>
-                        (Ready {formatOrderTime(n.kitchenReadyAt)} • <LiveShortDuration startIso={n.kitchenReadyAt} />)
-                      </span>
-                    ) : null}
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.4rem' }}>
-                    {!n.acknowledgedByAdminAt ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                        <span
+                          className={`badge ${isDelay ? 'badge-unavailable' : 'badge-limited'}`}
+                          style={{ fontSize: '0.58rem', alignSelf: 'flex-start', padding: '0.08rem 0.35rem' }}
+                        >
+                          {n.title}
+                        </span>
+                        <strong style={{ color: 'var(--brand-navy)' }}>{n.message}</strong>
+                        {isDelay && n.kitchenReadyAt ? (
+                          <span style={{ color: '#b91c1c', fontWeight: 700, fontSize: '0.64rem' }}>
+                            Ready {formatOrderTime(n.kitchenReadyAt)} • <LiveShortDuration startIso={n.kitchenReadyAt} />
+                          </span>
+                        ) : null}
+                      </div>
+                      {!n.acknowledgedByAdminAt ? (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          style={{ fontSize: '0.64rem', padding: '0.16rem 0.4rem' }}
+                          onClick={() => acknowledgeNotification(n._id).catch(() => {})}
+                        >
+                          Acknowledge
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div className="live-orders-filters live-orders-filters--compact">
+              <div className="search-input-wrap" style={{ width: '100%', minWidth: 0 }}>
+                <Search size={13} className="search-input-wrap__icon" style={{ left: '0.6rem' }} />
+                <input
+                  type="search"
+                  className="input-field search-input-wrap__input"
+                  style={{ fontSize: '0.74rem', padding: '0.26rem 0.55rem 0.26rem 1.85rem' }}
+                  placeholder="Search Order ID, Table #, Dish..."
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                />
+              </div>
+
+              <div className="live-orders-status-pills">
+                {LIVE_STATUS_FILTERS.map((f) => {
+                  const count = f.key === 'PENDING' ? liveFilterCounts.pending : liveFilterCounts.active;
+                  return (
+                    <button
+                      key={f.key}
+                      type="button"
+                      style={{ fontSize: '0.68rem', padding: '0.18rem 0.52rem' }}
+                      className={`filter-pill ${orderStatusFilter === f.key ? 'filter-pill--active' : ''}`}
+                      onClick={() => setOrderStatusFilter(f.key)}
+                    >
+                      {f.label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {filteredLiveOrders.length === 0 ? (
+              <div style={{ padding: '0.85rem' }}>
+                <EmptyState
+                  icon={ClipboardList}
+                  title="No active orders"
+                  description={
+                    orderStatusFilter === 'PENDING'
+                      ? 'No orders are currently awaiting kitchen acceptance.'
+                      : 'No orders match the current active workflow filter.'
+                  }
+                  action={
+                    orderStatusFilter !== 'ACTIVE' || orderSearch ? (
                       <button
                         type="button"
                         className="btn btn-outline btn-sm"
-                        onClick={() => acknowledgeNotification(n._id).catch(() => {})}
+                        onClick={() => {
+                          setOrderStatusFilter('ACTIVE');
+                          setOrderSearch('');
+                        }}
                       >
-                        Acknowledge
+                        Show Active Orders
                       </button>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-
-        <div className="live-orders-filters">
-          <div className="live-orders-filters__row">
-            <div className="search-input-wrap" style={{ flex: '1 1 230px', maxWidth: 340 }}>
-              <Search size={15} className="search-input-wrap__icon" />
-              <input
-                type="search"
-                className="input-field search-input-wrap__input"
-                placeholder="Search Order #, Table #, Dish, Waiter..."
-                value={orderSearch}
-                onChange={(e) => setOrderSearch(e.target.value)}
-              />
-            </div>
-
-            <select
-              className="select-field"
-              style={{ width: 'auto', minWidth: 140 }}
-              value={dateFilterMode}
-              onChange={(e) => setDateFilterMode(e.target.value)}
-              aria-label="Filter orders by date"
-            >
-              <option value="ALL">All Dates</option>
-              <option value="TODAY">Today</option>
-              <option value="YESTERDAY">Yesterday</option>
-              <option value="CUSTOM">Specific Date</option>
-            </select>
-
-            {dateFilterMode === 'CUSTOM' ? (
-              <input
-                type="date"
-                className="input-field"
-                style={{ width: 'auto' }}
-                value={customDate}
-                onChange={(e) => setCustomDate(e.target.value)}
-                aria-label="Custom order date"
-              />
-            ) : null}
-
-            <select
-              className="select-field"
-              style={{ width: 'auto', minWidth: 165 }}
-              value={orderSortMode}
-              onChange={(e) => setOrderSortMode(e.target.value)}
-              aria-label="Order sort priority"
-            >
-              <option value="ACTIVE_FIRST">Priority: Active First</option>
-              <option value="NEWEST">Sort: Newest Created</option>
-            </select>
-          </div>
-
-          <div className="live-orders-status-pills">
-            {LIVE_STATUS_FILTERS.map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                className={`filter-pill ${orderStatusFilter === f.key ? 'filter-pill--active' : ''}`}
-                onClick={() => setOrderStatusFilter(f.key)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Scrollable Live Orders Table */}
-        {filteredLiveOrders.length === 0 ? (
-          <div style={{ padding: '1.5rem' }}>
-            <EmptyState
-              icon={ClipboardList}
-              title="No matching orders"
-              description="Try changing status or date filters to view live or historical orders."
-              action={
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => {
-                    setOrderStatusFilter('ALL');
-                    setOrderSearch('');
-                    setDateFilterMode('ALL');
-                  }}
-                >
-                  Show All Orders
-                </button>
-              }
-            />
-          </div>
-        ) : (
-          <>
-            <div className="live-orders-table-scroll">
-              <table className="data-table live-orders-table">
-                <thead>
-                  <tr>
-                    <th>Order Number</th>
-                    <th>Table Number</th>
-                    <th>Order Time</th>
-                    <th>Food / Product Details</th>
-                    <th>Order Status</th>
-                    <th>Live Timer</th>
-                    <th>End Time</th>
-                    <th style={{ textAlign: 'right' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleLiveOrders.map((order) => {
+                    ) : null
+                  }
+                />
+              </div>
+            ) : (
+              <div className="home-live-cards-wrap">
+                <div className="home-live-cards-list">
+                  {filteredLiveOrders.map((order) => {
                     const renderNowMs = Date.now();
                     const timing = computeOrderTiming(order, renderNowMs);
                     const isPaid = order.paymentStatus === PAYMENT_STATUS.PAID;
@@ -1132,13 +832,13 @@ export default function DashboardPage() {
                     const isAwaitingAccept =
                       order.orderStatus === ORDER_STATUS.NEW ||
                       order.orderStatus === ORDER_STATUS.PENDING;
-                    const canMarkServed = CHEF_VISIBLE_STATUSES.includes(order.orderStatus);
-                    const totalQty = (order.items || []).reduce(
-                      (s, i) => s + Number(i.quantity || 1),
-                      0
-                    );
+                    const isInKitchen = CHEF_VISIBLE_STATUSES.includes(order.orderStatus);
+                    const isBusy = busyOrderId === order._id;
+                    const orderItems = order.items || [];
+                    const previewItems = orderItems.slice(0, 2);
+                    const extraItemCount = Math.max(0, orderItems.length - 2);
                     const thresholdMs = Math.max(1, Number(servingThresholdMinutes || 8)) * 60 * 1000;
-                    const hasDelayedItem = (order.items || []).some((it) => {
+                    const hasDelayedItem = orderItems.some((it) => {
                       const st = deriveOrderItemStatus(it, order.orderStatus);
                       if (it.delayExceeded) return true;
                       if (st === ITEM_STATUS.READY && it.kitchenReadyAt) {
@@ -1146,73 +846,76 @@ export default function DashboardPage() {
                       }
                       return false;
                     });
+                    const hasTable =
+                      order.orderType !== 'TAKEAWAY' && Number(order.tableNumber) >= 1;
+                    const waiterName = order.assignedWaiterName || order.assignedWaiterId || '';
+                    const waiterTitle =
+                      order.assignedWaiterName && order.assignedWaiterId
+                        ? `${order.assignedWaiterName} (${order.assignedWaiterId})`
+                        : waiterName;
+                    const metaParts = [];
+                    if (waiterName) metaParts.push(waiterName);
+                    metaParts.push(formatOrderTime(order.createdAt));
+                    if (order.billGroupName) metaParts.push(order.billGroupName);
+                    const metaText = metaParts.join(' • ');
+
+                    const showAcceptAction = isAwaitingAccept;
+                    const showMarkServedAction = isInKitchen;
+                    const showMarkPaidAction = !isCancelledOrRejected && !isPaid;
+                    const showRejectOrCancelAction = isAwaitingAccept || isInKitchen;
+                    const hasAnyActions =
+                      showAcceptAction ||
+                      showMarkServedAction ||
+                      showMarkPaidAction ||
+                      showRejectOrCancelAction;
 
                     return (
-                      <tr
+                      <article
                         key={order._id}
-                        className={
+                        className={`home-live-card ${
                           isAwaitingAccept
                             ? 'live-row--pending'
-                            : CHEF_VISIBLE_STATUSES.includes(order.orderStatus) || timing.isAwaitingPayment
+                            : isInKitchen || timing.isAwaitingPayment
                               ? 'live-row--active'
                               : ''
-                        }
+                        }`}
                       >
-                        {/* 1. Order Number */}
-                        <td>
-                          <strong style={{ color: 'var(--brand-navy)', fontSize: '0.94rem' }}>
-                            {order.orderCode}
-                          </strong>
-                          <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                            {order.submittedByRole === 'WAITER' || order.assignedWaiterName || order.assignedWaiterId
-                              ? `Waiter: ${order.assignedWaiterName || order.assignedWaiterId || 'Staff'}${order.customerName ? ` • ${order.customerName}` : order.customerMobile ? ` • ${order.customerMobile}` : ''}`
-                              : order.customerName || order.customerMobile || 'Guest QR Order'}
-                          </div>
-                          {hasDelayedItem ? (
-                            <div style={{ marginTop: 3 }}>
-                              <span className="badge badge-unavailable" style={{ fontSize: '0.66rem' }}>
-                                DELAY ALERT
+                        <div className="home-live-card__top">
+                          <div className="home-live-card__id-group">
+                            <strong className="home-live-card__code">{order.orderCode}</strong>
+                            <span className="home-card-badge home-card-badge--type">
+                              {formatOrderType(order.orderType)}
+                            </span>
+                            {hasTable ? (
+                              <span className="home-card-badge home-card-badge--table">
+                                {formatTableLabel(order.tableNumber, order.orderType)}
+                                {order.seatIds?.length ? ` (${order.seatIds.join('+')})` : ''}
                               </span>
-                            </div>
-                          ) : null}
-                        </td>
-
-                        {/* 2. Table Number */}
-                        <td>
-                          <span className="badge badge-navy" style={{ fontWeight: 700 }}>
-                            {formatTableLabel(order.tableNumber, order.orderType)}
-                          </span>
-                          <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--brand-navy)', marginTop: 3 }}>
+                            ) : null}
+                            {hasDelayedItem ? (
+                              <span className="home-card-badge home-card-badge--delay">DELAY</span>
+                            ) : null}
+                          </div>
+                          <strong className="home-live-card__amount">
                             {formatCurrency(order.totalAmount)}
-                          </div>
-                        </td>
+                          </strong>
+                        </div>
 
-                        {/* 3. Order Time (Registration Time) */}
-                        <td>
-                          <div style={{ fontWeight: 700, color: 'var(--brand-navy)', fontSize: '0.84rem' }}>
-                            {formatOrderTime(order.createdAt)}
-                          </div>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
-                            {formatOrderDate(order.createdAt)}
-                          </div>
-                        </td>
+                        <div className="home-live-card__body">
+                          <div className="home-live-card__main">
+                            <div className="home-live-card__meta" title={waiterTitle ? `Waiter: ${waiterTitle}` : undefined}>
+                              {metaText}
+                            </div>
 
-                        {/* 4. Individual Food Preparation & Serving Status Details */}
-                        <td>
-                          <FoodCellTrigger
-                            order={order}
-                            thresholdMinutes={servingThresholdMinutes}
-                          >
-                            <button
-                              type="button"
-                              className="food-cell-button"
-                              onClick={() =>
+                            <FoodCellTrigger
+                              order={order}
+                              thresholdMinutes={servingThresholdMinutes}
+                              onPin={() =>
                                 setPinnedFoodOrder((cur) => (cur?._id === order._id ? null : order))
                               }
-                              aria-label={`View food snapshot details for ${order.orderCode}`}
                             >
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%' }}>
-                                {(order.items || []).map((item, idx) => {
+                              <div className="home-live-card__items">
+                                {previewItems.map((item, idx) => {
                                   const itemSt = deriveOrderItemStatus(item, order.orderStatus);
                                   const readyMs = item.kitchenReadyAt ? Date.parse(item.kitchenReadyAt) : NaN;
                                   const servedMs = item.servedAt ? Date.parse(item.servedAt) : NaN;
@@ -1222,227 +925,438 @@ export default function DashboardPage() {
                                   const isItemDelayed =
                                     Boolean(item.delayExceeded) ||
                                     (itemSt === ITEM_STATUS.READY && Number.isFinite(readyMs) && waitMs >= thresholdMs);
+                                  const isSecondWithMore = idx === 1 && extraItemCount > 0;
                                   return (
                                     <div
-                                      key={idx}
-                                      style={{
-                                        display: 'flex',
-                                        justifyContent: 'space-between',
-                                        alignItems: 'center',
-                                        gap: 6,
-                                        fontSize: '0.76rem',
-                                        flexWrap: 'wrap',
-                                      }}
+                                      key={`${item.itemId || item.productId || idx}-${idx}`}
+                                      className="home-live-card__item-row"
                                     >
-                                      <span style={{ fontWeight: 700, color: 'var(--brand-navy)' }}>
+                                      <span className="home-live-card__item-name">
                                         {item.productName} ×{item.quantity}
                                       </span>
-                                      <span
-                                        style={{
-                                          ...getItemPillStyle(itemSt, isItemDelayed),
-                                          fontSize: '0.67rem',
-                                          fontWeight: 700,
-                                          padding: '0.08rem 0.38rem',
-                                          borderRadius: 999,
-                                        }}
-                                      >
-                                        {ITEM_STATUS_LABELS[itemSt] || itemSt}
-                                        {isItemDelayed ? ' • DELAY' : ''}
-                                      </span>
-                                      {item.kitchenReadyAt ? (
-                                        <span style={{ fontSize: '0.68rem', color: isItemDelayed ? '#b91c1c' : 'var(--text-secondary)' }}>
-                                          Ready {formatOrderTime(item.kitchenReadyAt)}
-                                          {item.servedAt ? (
-                                            ` • Served ${formatOrderTime(item.servedAt)} (${formatWaitDurationShort(waitMs)})`
-                                          ) : (
-                                            <LiveShortDuration startIso={item.kitchenReadyAt} prefix=" (" suffix=")" />
-                                          )}
+                                      <span className="home-live-card__item-tags">
+                                        <span
+                                          className="home-card-item-pill"
+                                          style={getItemPillStyle(itemSt, isItemDelayed)}
+                                        >
+                                          {isItemDelayed ? 'DELAY' : ITEM_STATUS_LABELS[itemSt] || itemSt}
                                         </span>
-                                      ) : null}
+                                        {isSecondWithMore ? (
+                                          <span className="home-card-more-pill">+{extraItemCount} more</span>
+                                        ) : null}
+                                      </span>
                                     </div>
                                   );
                                 })}
                               </div>
-                              <span className="food-cell-hint">
-                                <Info size={12} /> {totalQty} item{totalQty === 1 ? '' : 's'} • Snapshot &amp; Prices
-                              </span>
-                            </button>
-                          </FoodCellTrigger>
-                        </td>
-
-                        {/* 5. Order Status */}
-                        <td>{renderOrderStatusColumn(order)}</td>
-
-                        {/* 6. Live Timer (HH:MM:SS isolated per-row timer) */}
-                        <td>
-                          <LiveHmsTimer
-                            startIso={timing.startIso}
-                            endIso={timing.endIso}
-                            isTerminal={timing.isTerminal}
-                            className={`live-timer-readout ${
-                              timing.isTerminal
-                                ? 'live-timer-readout--done'
-                                : timing.isAwaitingAcceptance
-                                  ? 'live-timer-readout--waiting'
-                                  : 'live-timer-readout--running'
-                            }`}
-                          />
-                          <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                            {timing.isTerminal
-                              ? 'Finalized'
-                              : timing.isAwaitingPayment
-                                ? 'Awaiting payment'
-                                : timing.isAwaitingAcceptance
-                                  ? 'Wait time'
-                                  : 'Active timer'}
+                            </FoodCellTrigger>
                           </div>
-                        </td>
 
-                        {/* 7. End Time */}
-                        <td>
-                          {order.sessionClosedAt || timing.endIso ? (
-                            <>
-                              <div style={{ fontWeight: 700, color: 'var(--brand-navy)', fontSize: '0.82rem' }}>
-                                {formatOrderTime(order.sessionClosedAt || timing.endIso)}
-                              </div>
-                              <div style={{ fontSize: '0.69rem', color: 'var(--text-secondary)' }}>
-                                {isPaid && order.paidAt
-                                  ? `Paid ${formatOrderTime(order.paidAt)}`
-                                  : order.sessionClosedAt
-                                    ? `Closed (${order.closedByRole === 'WAITER' ? 'Waiter' : 'Session'})`
-                                    : formatOrderDate(timing.endIso)}
-                              </div>
-                            </>
-                          ) : (
-                            <div>
-                              <span className="badge badge-silver" style={{ fontSize: '0.7rem' }}>
-                                {isCancelledOrRejected ? 'Ended' : 'Pending Service'}
-                              </span>
-                              {isPaid && order.paidAt ? (
-                                <div style={{ fontSize: '0.69rem', color: '#15803d', marginTop: 3, fontWeight: 600 }}>
-                                  Paid {formatOrderTime(order.paidAt)}
-                                </div>
+                          {hasAnyActions ? (
+                            <div className="home-live-card__actions">
+                              {showAcceptAction ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-xs"
+                                  disabled={isBusy}
+                                  onClick={() => handleAcceptOrder(order)}
+                                >
+                                  <ThumbsUp size={11} />
+                                  {isBusy ? 'Saving...' : 'Accept Order'}
+                                </button>
+                              ) : null}
+
+                              {showMarkServedAction ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-xs"
+                                  disabled={isBusy}
+                                  onClick={() => handleMarkServed(order)}
+                                >
+                                  <Utensils size={11} />
+                                  {isBusy ? 'Saving...' : 'Mark Completed'}
+                                </button>
+                              ) : null}
+
+                              {showMarkPaidAction ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-success btn-xs"
+                                  disabled={isBusy}
+                                  onClick={() => handleVerifyPaid(order)}
+                                >
+                                  <CreditCard size={11} /> Mark as Paid
+                                </button>
+                              ) : null}
+
+                              {showRejectOrCancelAction ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-xs"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    setConfirmAction({
+                                      order,
+                                      targetStatus: isAwaitingAccept
+                                        ? ORDER_STATUS.REJECTED
+                                        : ORDER_STATUS.CANCELLED,
+                                    })
+                                  }
+                                >
+                                  <Ban size={11} /> {isAwaitingAccept ? 'Reject' : 'Cancel'}
+                                </button>
                               ) : null}
                             </div>
-                          )}
-                        </td>
+                          ) : null}
+                        </div>
 
-                        {/* 8. Actions */}
-                        <td style={{ textAlign: 'right' }}>
-                          <div className="live-actions-stack">
-                            {isAwaitingAccept ? (
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                disabled={busyOrderId === order._id}
-                                onClick={() => handleAcceptOrder(order)}
-                              >
-                                <Check size={13} />
-                                {busyOrderId === order._id ? 'Accepting...' : 'ACCEPT ORDER'}
-                              </button>
-                            ) : null}
-
-                            {canMarkServed ? (
-                              <button
-                                type="button"
-                                className="btn btn-success btn-sm"
-                                disabled={busyOrderId === order._id}
-                                onClick={() => handleMarkServed(order)}
-                              >
-                                <CheckCheck size={13} /> Mark Served
-                              </button>
-                            ) : null}
-
-                            {!isCancelledOrRejected && !isPaid ? (
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm"
-                                disabled={busyOrderId === order._id}
-                                onClick={() => handleVerifyPaid(order)}
-                              >
-                                <CreditCard size={13} /> Verify Paid
-                              </button>
-                            ) : null}
-
-                            {!isCancelledOrRejected && !timing.isTerminal ? (
-                              <button
-                                type="button"
-                                className="btn btn-danger btn-sm"
-                                disabled={busyOrderId === order._id}
-                                onClick={() => setRejectConfirmOrder(order)}
-                              >
-                                Reject
-                              </button>
-                            ) : null}
-                          </div>
-                        </td>
-                      </tr>
+                        {renderCompactStatusRow(order, timing)}
+                      </article>
                     );
                   })}
-                </tbody>
-              </table>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* BELOW LIVE ORDERS: DASHBOARD SUMMARY SECTIONS */}
+          <section className="home-summary-section" aria-label="Dashboard Summary">
+            <h3 className="home-summary-section__title">Dashboard Summary</h3>
+            <div className="home-rail-kpi-grid">
+              <button
+                type="button"
+                className={`card home-kpi-mini home-kpi-mini--wide kpi-card--interactive ${activeDrilldown === 'REVENUE' ? 'kpi-card--selected' : ''}`}
+                onClick={() => setActiveDrilldown((cur) => (cur === 'REVENUE' ? null : 'REVENUE'))}
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Revenue Summary (Paid)</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon" style={{ background: '#dcfce7', color: '#15803d' }}>
+                    <IndianRupee size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{formatCurrency(stats.paidRevenue)}</div>
+                <div className="home-kpi-mini__sub">
+                  Today: {formatCurrency(stats.todayPaidRevenue)} • Pending: {formatCurrency(stats.pendingRevenue)}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className={`card home-kpi-mini kpi-card--hero-left kpi-card--interactive ${
+                  orderStatusFilter === 'PENDING' ? 'kpi-card--selected' : ''
+                }`}
+                onClick={() => focusLiveOrdersFilter('PENDING')}
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Pending Orders</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon" style={{ background: '#ffedd5', color: '#c2410c' }}>
+                    <Clock size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.pendingOrders}</div>
+                <div className="home-kpi-mini__sub">
+                  {stats.awaitingAcceptanceOrders} wait • {stats.activeOrders} kitchen
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="card home-kpi-mini kpi-card--hero-right kpi-card--interactive"
+                onClick={() => navigate('/orders')}
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Total Orders</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon">
+                    <ClipboardList size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.totalOrders}</div>
+                <div className="home-kpi-mini__sub">
+                  {stats.completedOrders} done • {stats.paidOrdersCount} paid
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="card home-kpi-mini kpi-card--interactive"
+                onClick={() => navigate('/history')}
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Completed Orders</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon" style={{ background: '#dcfce7', color: '#15803d' }}>
+                    <CheckCheck size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.completedOrders}</div>
+                <div className="home-kpi-mini__sub">Served to tables</div>
+              </button>
+
+              <button
+                type="button"
+                className={`card home-kpi-mini kpi-card--interactive ${orderStatusFilter === 'ACTIVE' ? 'kpi-card--selected' : ''}`}
+                onClick={() => focusLiveOrdersFilter('ACTIVE')}
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Active Orders</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon" style={{ background: '#dbeafe', color: '#1d4ed8' }}>
+                    <Flame size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.activeOrders}</div>
+                <div className="home-kpi-mini__sub">In kitchen workflow</div>
+              </button>
+
+              <button
+                type="button"
+                className={`card home-kpi-mini kpi-card--interactive ${activeDrilldown === 'PRODUCTS_ACTIVATED' ? 'kpi-card--selected' : ''}`}
+                onClick={() =>
+                  setActiveDrilldown((cur) => (cur === 'PRODUCTS_ACTIVATED' ? null : 'PRODUCTS_ACTIVATED'))
+                }
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Activated Products</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon" style={{ background: '#dcfce7', color: '#15803d' }}>
+                    <CheckCircle2 size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.activatedProducts}</div>
+                <div className="home-kpi-mini__sub">Visible in catalog</div>
+              </button>
+
+              <button
+                type="button"
+                className={`card home-kpi-mini kpi-card--interactive ${activeDrilldown === 'PRODUCTS_PENDING' ? 'kpi-card--selected' : ''}`}
+                onClick={() =>
+                  setActiveDrilldown((cur) => (cur === 'PRODUCTS_PENDING' ? null : 'PRODUCTS_PENDING'))
+                }
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Pending Products</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon" style={{ background: '#fef3c7', color: '#b45309' }}>
+                    <AlertTriangle size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.pendingProducts}</div>
+                <div className="home-kpi-mini__sub">
+                  {stats.hiddenProducts} hidden • {stats.unavailableProducts} unavail
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className={`card home-kpi-mini kpi-card--interactive ${activeDrilldown === 'PRODUCTS_ALL' ? 'kpi-card--selected' : ''}`}
+                onClick={() =>
+                  setActiveDrilldown((cur) => (cur === 'PRODUCTS_ALL' ? null : 'PRODUCTS_ALL'))
+                }
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Total Products</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon">
+                    <UtensilsCrossed size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.totalProducts}</div>
+                <div className="home-kpi-mini__sub">Across {categories.length} categories</div>
+              </button>
+
+              <button
+                type="button"
+                className={`card home-kpi-mini kpi-card--interactive ${activeDrilldown === 'PRODUCTS_AVAILABLE' ? 'kpi-card--selected' : ''}`}
+                onClick={() =>
+                  setActiveDrilldown((cur) =>
+                    cur === 'PRODUCTS_AVAILABLE' ? null : 'PRODUCTS_AVAILABLE'
+                  )
+                }
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Available Products</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon" style={{ background: '#dcfce7', color: '#15803d' }}>
+                    <CheckCircle2 size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.availableProducts}</div>
+                <div className="home-kpi-mini__sub">Ready for ordering</div>
+              </button>
+
+              <button
+                type="button"
+                className={`card home-kpi-mini kpi-card--interactive ${activeDrilldown === 'PRODUCTS_LIMITED' ? 'kpi-card--selected' : ''}`}
+                onClick={() =>
+                  setActiveDrilldown((cur) => (cur === 'PRODUCTS_LIMITED' ? null : 'PRODUCTS_LIMITED'))
+                }
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Limited Stock</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon" style={{ background: '#ffedd5', color: '#c2410c' }}>
+                    <AlertTriangle size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.limitedProducts}</div>
+                <div className="home-kpi-mini__sub">Low inventory warning</div>
+              </button>
+
+              <button
+                type="button"
+                className={`card home-kpi-mini kpi-card--interactive ${activeDrilldown === 'PRODUCTS_UNAVAILABLE' ? 'kpi-card--selected' : ''}`}
+                onClick={() =>
+                  setActiveDrilldown((cur) =>
+                    cur === 'PRODUCTS_UNAVAILABLE' ? null : 'PRODUCTS_UNAVAILABLE'
+                  )
+                }
+              >
+                <div className="kpi-card__top">
+                  <span className="kpi-card__label">Unavailable Products</span>
+                  <span className="kpi-card__icon home-kpi-mini__icon" style={{ background: '#fee2e2', color: '#b91c1c' }}>
+                    <XCircle size={14} />
+                  </span>
+                </div>
+                <div className="home-kpi-mini__value">{stats.unavailableProducts}</div>
+                <div className="home-kpi-mini__sub">Out of stock / blocked</div>
+              </button>
             </div>
 
-            {/* Pagination Footer for Live & Historical Orders */}
-            <div className="live-orders-pagination">
-              <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                Showing{' '}
-                <strong>
-                  {ordersPageSize === 'ALL'
-                    ? `1–${filteredLiveOrders.length}`
-                    : `${(safeOrderPage - 1) * Number(ordersPageSize) + 1}–${Math.min(
-                        safeOrderPage * Number(ordersPageSize),
-                        filteredLiveOrders.length
-                      )}`}
-                </strong>{' '}
-                of <strong>{filteredLiveOrders.length}</strong> orders
-              </div>
+            {/* INTEGRATED DRILLDOWN PANEL (Product Snapshot OR Verified Revenue Breakdown) */}
+            {activeDrilldown ? (
+              <section className="card home-drilldown-panel" style={{ marginTop: '0.65rem' }} aria-label="Dashboard Summary Details">
+                <div className="home-drilldown-panel__head">
+                  <div>
+                    <strong style={{ color: 'var(--brand-navy)', fontSize: '0.92rem' }}>
+                      {activeDrilldown === 'REVENUE'
+                        ? 'Verified Revenue & Payment Report'
+                        : activeDrilldown === 'PRODUCTS_ACTIVATED'
+                          ? `Activated Products (${drilldownProducts.length})`
+                          : activeDrilldown === 'PRODUCTS_PENDING'
+                            ? `Pending / Hidden Products (${drilldownProducts.length})`
+                            : activeDrilldown === 'PRODUCTS_AVAILABLE'
+                              ? `Available Products (${drilldownProducts.length})`
+                              : activeDrilldown === 'PRODUCTS_LIMITED'
+                                ? `Limited Stock Products (${drilldownProducts.length})`
+                                : activeDrilldown === 'PRODUCTS_UNAVAILABLE'
+                                  ? `Unavailable / Out of Stock Products (${drilldownProducts.length})`
+                                  : `All Catalog Products (${drilldownProducts.length})`}
+                    </strong>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                      {activeDrilldown === 'REVENUE'
+                        ? 'Counts only verified PAID records in MongoDB Atlas.'
+                        : 'Open Products tab to modify items.'}
+                    </div>
+                  </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <select
-                  className="select-field"
-                  style={{ width: 'auto', padding: '0.3rem 0.5rem', fontSize: '0.8rem' }}
-                  value={ordersPageSize}
-                  onChange={(e) =>
-                    setOrdersPageSize(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))
-                  }
-                  aria-label="Orders per page"
-                >
-                  <option value={20}>20 / page</option>
-                  <option value={50}>50 / page</option>
-                  <option value="ALL">Show All</option>
-                </select>
-
-                {ordersPageSize !== 'ALL' ? (
-                  <>
+                  <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    {activeDrilldown === 'REVENUE' ? (
+                      <Link
+                        to="/orders"
+                        className="btn btn-outline btn-sm"
+                      >
+                        All Orders
+                      </Link>
+                    ) : (
+                      <Link to="/products" className="btn btn-primary btn-sm">
+                        <ExternalLink size={12} /> Products
+                      </Link>
+                    )}
                     <button
                       type="button"
-                      className="btn btn-outline btn-sm"
-                      disabled={safeOrderPage <= 1}
-                      onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setActiveDrilldown(null)}
+                      aria-label="Close summary details"
                     >
-                      <ChevronLeft size={14} /> Prev
+                      <X size={14} />
                     </button>
-                    <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--brand-navy)' }}>
-                      Page {safeOrderPage} / {totalOrderPages}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-outline btn-sm"
-                      disabled={safeOrderPage >= totalOrderPages}
-                      onClick={() => setOrdersPage((p) => Math.min(totalOrderPages, p + 1))}
-                    >
-                      Next <ChevronRight size={14} />
-                    </button>
-                  </>
-                ) : null}
-              </div>
-            </div>
-          </>
-        )}
-      </section>
+                  </div>
+                </div>
 
-      {/* Tap-to-view Modal/Popover for Mobile & Click Details */}
+                {activeDrilldown === 'REVENUE' ? (
+                  <div className="home-revenue-breakdown">
+                    <div className="home-rev-stat">
+                      <span>Paid Revenue</span>
+                      <strong>{formatCurrency(stats.paidRevenue)}</strong>
+                    </div>
+                    <div className="home-rev-stat">
+                      <span>Today&apos;s Paid</span>
+                      <strong>{formatCurrency(stats.todayPaidRevenue)}</strong>
+                    </div>
+                    <div className="home-rev-stat">
+                      <span>Paid Orders</span>
+                      <strong>{stats.paidOrdersCount}</strong>
+                    </div>
+                    <div className="home-rev-stat">
+                      <span>Pending Receivable</span>
+                      <strong style={{ color: '#c2410c' }}>
+                        {formatCurrency(stats.pendingRevenue)} ({stats.unpaidOrdersCount})
+                      </strong>
+                    </div>
+                    <div style={{ gridColumn: '1 / -1', marginTop: '0.2rem' }}>
+                      <div className="data-table-wrap" style={{ maxHeight: 180, overflowY: 'auto' }}>
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Order</th>
+                              <th>Table</th>
+                              <th style={{ textAlign: 'right' }}>Amount</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {paidOrdersBreakdown.slice(0, 15).map((ord) => (
+                              <tr key={ord._id}>
+                                <td><strong>{ord.orderCode}</strong></td>
+                                <td>{formatTableLabel(ord.tableNumber, ord.orderType)}</td>
+                                <td style={{ textAlign: 'right' }}><strong>{formatCurrency(ord.totalAmount)}</strong></td>
+                              </tr>
+                            ))}
+                            {paidOrdersBreakdown.length === 0 ? (
+                              <tr>
+                                <td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
+                                  No verified paid orders recorded yet.
+                                </td>
+                              </tr>
+                            ) : null}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="data-table-wrap" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Product</th>
+                          <th>Price</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {drilldownProducts.map((p) => (
+                          <tr key={p._id}>
+                            <td>
+                              <strong style={{ color: 'var(--brand-navy)', fontSize: '0.78rem' }}>{p.productName}</strong>
+                              <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
+                                {p.categoryId?.name || '—'}
+                              </div>
+                            </td>
+                            <td><strong>{formatCurrency(p.price)}</strong></td>
+                            <td><AvailabilityBadge availability={p.availability} /></td>
+                          </tr>
+                        ))}
+                        {drilldownProducts.length === 0 ? (
+                          <tr>
+                            <td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
+                              No products in this status category.
+                            </td>
+                          </tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            ) : null}
+          </section>
+        </div>
+      </div>
+
+      {/* Tap-to-view Modal/Popover for Details */}
       {pinnedFoodOrder ? (
         <div
           className="modal-backdrop"
@@ -1462,23 +1376,31 @@ export default function DashboardPage() {
         </div>
       ) : null}
 
-      {/* Reject Order Confirmation */}
+      {/* Reject / Cancel Order Confirmation */}
       <ConfirmDialog
-        open={Boolean(rejectConfirmOrder)}
-        title="Reject Active Order?"
+        open={Boolean(confirmAction)}
+        title={
+          confirmAction?.targetStatus === ORDER_STATUS.REJECTED
+            ? 'Reject Pending Order?'
+            : 'Cancel In-Progress Order?'
+        }
         message={
-          rejectConfirmOrder
-            ? `Reject ${rejectConfirmOrder.orderCode} for ${formatTableLabel(
-                rejectConfirmOrder.tableNumber,
-                rejectConfirmOrder.orderType
+          confirmAction?.order
+            ? `${
+                confirmAction.targetStatus === ORDER_STATUS.REJECTED ? 'Reject' : 'Cancel'
+              } ${confirmAction.order.orderCode} for ${formatTableLabel(
+                confirmAction.order.tableNumber,
+                confirmAction.order.orderType
               )}? Financial & order audit history will be preserved.`
             : ''
         }
-        confirmLabel="Confirm Reject"
+        confirmLabel={
+          confirmAction?.targetStatus === ORDER_STATUS.REJECTED ? 'Confirm Reject' : 'Confirm Cancel'
+        }
         variant="danger"
-        onConfirm={handleConfirmReject}
+        onConfirm={handleConfirmRejectOrCancel}
         onCancel={() => {
-          if (!busyOrderId) setRejectConfirmOrder(null);
+          if (!busyOrderId) setConfirmAction(null);
         }}
       />
     </div>
