@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -13,16 +13,17 @@ import {
   Users,
   TicketPercent,
   LogOut,
-  Menu,
-  X,
   ExternalLink,
   Bell,
   RefreshCw,
   AlertTriangle,
   CreditCard,
   Check,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Maximize2,
+  Minimize2,
+  LayoutGrid,
+  ChevronDown,
+  X,
 } from 'lucide-react';
 import {
   CHEF_VISIBLE_STATUSES,
@@ -36,11 +37,14 @@ import { resolveAvailabilityBaseUrl, resolveOrderingBaseUrl } from '../api/clien
 import { useAdmin } from '../context/AdminContext';
 import './AdminLayout.css';
 
-const ADMIN_NAV_ITEMS = [
-  { to: '/dashboard', label: 'Home / Dashboard', icon: LayoutDashboard },
-  { to: '/products', label: 'Products', icon: UtensilsCrossed },
-  { to: '/categories', label: 'Categories', icon: Tags },
-  { to: '/orders', label: 'Live Orders', icon: ClipboardList },
+const PRIMARY_TOP_TABS = [
+  { to: '/dashboard', label: 'Home Dashboard', title: 'Home / Dashboard', icon: LayoutDashboard },
+  { to: '/products', label: 'Products', title: 'Products', icon: UtensilsCrossed },
+  { to: '/categories', label: 'Categories', title: 'Categories', icon: Tags },
+  { to: '/orders', label: 'Orders', title: 'Live Orders', icon: ClipboardList },
+];
+
+const SECONDARY_NAV_ITEMS = [
   { to: '/kitchen', label: 'Chef Kitchen View', icon: ChefHat },
   { to: '/tables', label: 'Table Management', icon: Armchair },
   { to: '/billing', label: 'Billing', icon: ReceiptIndianRupee },
@@ -50,14 +54,13 @@ const ADMIN_NAV_ITEMS = [
   { to: '/settings', label: 'Settings & Staff', icon: Settings },
 ];
 
-const CHEF_NAV_ITEMS = [
-  { to: '/kitchen', label: 'Live Orders', icon: ChefHat },
+const ALL_ADMIN_ROUTES = [
+  ...PRIMARY_TOP_TABS.map((t) => ({ to: t.to, label: t.title || t.label, icon: t.icon })),
+  ...SECONDARY_NAV_ITEMS,
 ];
 
-const DASHBOARD_TOP_TABS = [
-  { to: '/dashboard', label: 'Home Dashboard', icon: LayoutDashboard },
-  { to: '/products', label: 'Products', icon: UtensilsCrossed },
-  { to: '/categories', label: 'Categories', icon: Tags },
+const CHEF_NAV_ITEMS = [
+  { to: '/kitchen', label: 'Chef Live Orders', icon: ChefHat },
 ];
 
 export default function AdminLayout() {
@@ -75,16 +78,17 @@ export default function AdminLayout() {
     refreshAllData,
     logout,
   } = useAdmin();
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const isHomeDashboardRoute = !isChef && (location.pathname === '/dashboard' || location.pathname === '/');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => isHomeDashboardRoute);
-  const [notifOpen, setNotifOpen] = useState(false);
+  const isHomeDashboardRoute =
+    !isChef && (location.pathname === '/dashboard' || location.pathname === '/');
 
-  useEffect(() => {
-    setSidebarCollapsed(isHomeDashboardRoute);
-  }, [isHomeDashboardRoute]);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [isFullScreen, setIsFullScreen] = useState(false);
+
+  const notifWrapRef = useRef(null);
+  const moreMenuWrapRef = useRef(null);
 
   const orderingUrlResolution = resolveOrderingBaseUrl(settings);
   const availabilityUrlResolution = resolveAvailabilityBaseUrl(settings);
@@ -106,6 +110,125 @@ export default function AdminLayout() {
     [orders]
   );
 
+  const exitFullScreen = useCallback(async () => {
+    const desktopBridge = typeof window !== 'undefined' ? window.__ALTAF_DESKTOP__ : null;
+    if (desktopBridge?.setFullScreen) {
+      try {
+        const next = await desktopBridge.setFullScreen(false);
+        setIsFullScreen(Boolean(next));
+        return;
+      } catch {
+        // fallback cleanly below
+      }
+    }
+    if (typeof document !== 'undefined' && document.fullscreenElement && document.exitFullscreen) {
+      try {
+        await document.exitFullscreen();
+        setIsFullScreen(false);
+      } catch {
+        // ignore exit error
+      }
+    }
+  }, []);
+
+  const handleToggleFullScreen = useCallback(async () => {
+    const desktopBridge = typeof window !== 'undefined' ? window.__ALTAF_DESKTOP__ : null;
+    if (desktopBridge?.toggleFullScreen) {
+      try {
+        const next = await desktopBridge.toggleFullScreen();
+        setIsFullScreen(Boolean(next));
+        return;
+      } catch {
+        // fall back to browser Fullscreen API if Electron IPC unavailable
+      }
+    }
+    if (typeof document !== 'undefined') {
+      try {
+        if (!document.fullscreenElement) {
+          await document.documentElement.requestFullscreen?.();
+          setIsFullScreen(Boolean(document.fullscreenElement));
+        } else {
+          await document.exitFullscreen?.();
+          setIsFullScreen(Boolean(document.fullscreenElement));
+        }
+      } catch {
+        // browser blocked programmatic fullscreen or unsupported
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const desktopBridge = typeof window !== 'undefined' ? window.__ALTAF_DESKTOP__ : null;
+    let unsubDesktop = null;
+
+    if (desktopBridge?.isFullScreen) {
+      desktopBridge
+        .isFullScreen()
+        .then((val) => setIsFullScreen(Boolean(val)))
+        .catch(() => {});
+    }
+    if (desktopBridge?.onFullScreenChange) {
+      unsubDesktop = desktopBridge.onFullScreenChange((val) => {
+        setIsFullScreen(Boolean(val));
+      });
+    }
+
+    const onBrowserFullScreenChange = () => {
+      if (!desktopBridge?.isFullScreen) {
+        setIsFullScreen(Boolean(document.fullscreenElement));
+      }
+    };
+    document.addEventListener('fullscreenchange', onBrowserFullScreenChange);
+
+    return () => {
+      document.removeEventListener('fullscreenchange', onBrowserFullScreenChange);
+      if (typeof unsubDesktop === 'function') unsubDesktop();
+    };
+  }, []);
+
+  useEffect(() => {
+    setNotifOpen(false);
+    setMoreMenuOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    const onPointerDown = (event) => {
+      if (notifOpen && notifWrapRef.current && !notifWrapRef.current.contains(event.target)) {
+        setNotifOpen(false);
+      }
+      if (
+        moreMenuOpen &&
+        moreMenuWrapRef.current &&
+        !moreMenuWrapRef.current.contains(event.target)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [notifOpen, moreMenuOpen]);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      if (moreMenuOpen) {
+        event.preventDefault();
+        setMoreMenuOpen(false);
+        return;
+      }
+      if (notifOpen) {
+        event.preventDefault();
+        setNotifOpen(false);
+        return;
+      }
+      if (isFullScreen && !event.defaultPrevented && !document.querySelector('.modal-backdrop')) {
+        exitFullScreen();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullScreen, moreMenuOpen, notifOpen, exitFullScreen]);
+
   if (authChecking) {
     return (
       <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}>
@@ -121,14 +244,17 @@ export default function AdminLayout() {
     return <Navigate to={loginTarget} state={{ from: location.pathname }} replace />;
   }
 
-  const visibleNavItems = isChef ? CHEF_NAV_ITEMS : ADMIN_NAV_ITEMS;
+  const visibleRoutes = isChef ? CHEF_NAV_ITEMS : ALL_ADMIN_ROUTES;
   const activeLiveOrdersCount = incomingNewCount + activeKitchenCount;
-  const currentNav = visibleNavItems.find((item) => location.pathname.startsWith(item.to));
+  const currentNav = visibleRoutes.find((item) => location.pathname.startsWith(item.to));
   const pageTitle = isChef
     ? 'Chef Live Orders'
     : currentNav
       ? currentNav.label
       : 'Owner Admin Control Center';
+
+  const isSecondaryRouteActive =
+    !isChef && SECONDARY_NAV_ITEMS.some((item) => location.pathname.startsWith(item.to));
 
   const handleLogout = async () => {
     await logout();
@@ -137,169 +263,48 @@ export default function AdminLayout() {
 
   return (
     <div
-      className={`admin-shell ${sidebarCollapsed ? 'admin-shell--sidebar-collapsed' : ''} ${
-        isHomeDashboardRoute ? 'admin-shell--home-compact' : ''
+      className={`admin-shell ${isHomeDashboardRoute ? 'admin-shell--home-compact' : ''} ${
+        isFullScreen ? 'admin-shell--fullscreen' : ''
       }`}
     >
-      {sidebarOpen ? (
-        <div
-          className="admin-sidebar-backdrop"
-          onClick={() => setSidebarOpen(false)}
-          aria-hidden="true"
-        />
-      ) : null}
-
-      <aside
-        className={`admin-sidebar no-print ${sidebarOpen ? 'admin-sidebar--open' : ''} ${
-          sidebarCollapsed ? 'admin-sidebar--collapsed' : ''
-        }`}
-      >
-        <div className="admin-sidebar__header">
-          <Link
-            to={isChef ? '/kitchen' : '/dashboard'}
-            onClick={() => setSidebarOpen(false)}
-            className="admin-sidebar__brand-link"
-          >
-            <BrandLogo
-              variant="light"
-              size="sm"
-              subtitle={isChef ? 'Chef Kitchen Portal' : 'Master Control Center'}
-            />
-          </Link>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm admin-desktop-collapse-btn"
-            style={{ color: '#FFFFFF', padding: '0.32rem' }}
-            onClick={() => setSidebarCollapsed((c) => !c)}
-            title={sidebarCollapsed ? 'Expand Sidebar Navigation' : 'Minimize Sidebar Navigation'}
-            aria-label={sidebarCollapsed ? 'Expand Sidebar Navigation' : 'Minimize Sidebar Navigation'}
-          >
-            {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
-          </button>
-          <button
-            type="button"
-            className="modal-close-btn admin-mobile-toggle"
-            style={{ color: '#FFFFFF' }}
-            onClick={() => setSidebarOpen(false)}
-            aria-label="Close navigation"
-          >
-            <X size={20} />
-          </button>
-        </div>
-
-        <nav
-          className="admin-sidebar__nav"
-          aria-label={isChef ? 'Chef Navigation' : 'Admin Navigation'}
-        >
-          {visibleNavItems.map((item) => {
-            const Icon = item.icon;
-            const badge =
-              item.to === '/orders'
-                ? activeLiveOrdersCount
-                : item.to === '/kitchen'
-                  ? activeKitchenCount
-                  : 0;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                title={item.label}
-                onClick={() => setSidebarOpen(false)}
-                className={({ isActive }) =>
-                  `admin-nav-link ${isActive ? 'admin-nav-link--active' : ''}`
-                }
-              >
-                <span className="admin-nav-link__left">
-                  <Icon size={17} />
-                  <span className="admin-nav-link__text">{item.label}</span>
-                </span>
-                {badge > 0 ? <span className="admin-nav-pill">{badge}</span> : null}
-              </NavLink>
-            );
-          })}
-        </nav>
-
-        <div className="admin-sidebar__footer">
-          {!isChef ? (
-            <>
-              {orderingUrlResolution.isValid ? (
-                <a
-                  href={orderingUrlResolution.baseOrderUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="Customer Ordering Site"
-                  className="btn btn-sm admin-sidebar__footer-btn"
-                >
-                  <ExternalLink size={14} />
-                  <span className="admin-sidebar__footer-text">Customer Ordering Site</span>
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  title={orderingUrlResolution.errorMessage}
-                  className="btn btn-sm admin-sidebar__footer-btn"
-                >
-                  <ExternalLink size={14} />
-                  <span className="admin-sidebar__footer-text">Ordering URL Not Set</span>
-                </button>
-              )}
-              {availabilityUrlResolution.baseAvailabilityUrl ? (
-                <a
-                  href={availabilityUrlResolution.baseAvailabilityUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="Public Availability Site"
-                  className="btn btn-sm admin-sidebar__footer-btn"
-                >
-                  <ExternalLink size={14} />
-                  <span className="admin-sidebar__footer-text">Public Availability Site</span>
-                </a>
-              ) : null}
-            </>
-          ) : (
-            <div className="badge badge-silver" style={{ justifyContent: 'center', marginBottom: '0.25rem' }}>
-              <ChefHat size={13} /> <span className="admin-sidebar__footer-text">Chef Role Only</span>
-            </div>
-          )}
-
-          <button
-            type="button"
-            title={`Logout (${user.adminId})`}
-            className="btn btn-sm admin-sidebar__footer-btn"
-            onClick={handleLogout}
-          >
-            <LogOut size={14} />
-            <span className="admin-sidebar__footer-text">Logout ({user.adminId})</span>
-          </button>
-        </div>
-      </aside>
-
       <div className="admin-workspace">
         <header className="admin-topbar no-print">
           <div className="admin-topbar__left">
-            <button
-              type="button"
-              className="btn btn-outline btn-sm admin-mobile-toggle"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open navigation"
+            <Link
+              to={isChef ? '/kitchen' : '/dashboard'}
+              className="admin-topbar__brand"
+              title="ALTHAF FOOD COURT"
+              aria-label="ALTHAF FOOD COURT Home"
             >
-              <Menu size={18} />
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm admin-desktop-collapse-topbar-btn"
-              onClick={() => setSidebarCollapsed((c) => !c)}
-              title={sidebarCollapsed ? 'Expand Sidebar Navigation' : 'Minimize Sidebar Navigation'}
-              aria-label={sidebarCollapsed ? 'Expand Sidebar Navigation' : 'Minimize Sidebar Navigation'}
-            >
-              {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-            </button>
+              <BrandLogo size="xs" showWordmark={false} />
+            </Link>
+
             <h1 className="admin-topbar__title">{pageTitle}</h1>
 
             {!isChef ? (
-              <nav className="admin-top-tabs" aria-label="Dashboard Primary Tabs">
-                {DASHBOARD_TOP_TABS.map((tab) => {
+              <nav className="admin-top-tabs" aria-label="Primary Admin Navigation">
+                {PRIMARY_TOP_TABS.map((tab) => {
+                  const TabIcon = tab.icon;
+                  const badge = tab.to === '/orders' ? activeLiveOrdersCount : 0;
+                  return (
+                    <NavLink
+                      key={tab.to}
+                      to={tab.to}
+                      title={tab.title || tab.label}
+                      className={({ isActive }) =>
+                        `admin-top-tab ${isActive ? 'admin-top-tab--active' : ''}`
+                      }
+                    >
+                      <TabIcon size={15} />
+                      <span>{tab.label}</span>
+                      {badge > 0 ? <span className="admin-top-tab__badge">{badge}</span> : null}
+                    </NavLink>
+                  );
+                })}
+              </nav>
+            ) : (
+              <nav className="admin-top-tabs" aria-label="Chef Navigation">
+                {CHEF_NAV_ITEMS.map((tab) => {
                   const TabIcon = tab.icon;
                   return (
                     <NavLink
@@ -311,63 +316,49 @@ export default function AdminLayout() {
                     >
                       <TabIcon size={15} />
                       <span>{tab.label}</span>
+                      {activeKitchenCount > 0 ? (
+                        <span className="admin-top-tab__badge">{activeKitchenCount}</span>
+                      ) : null}
                     </NavLink>
                   );
                 })}
               </nav>
-            ) : null}
+            )}
           </div>
 
-          <div className="admin-topbar__right" style={{ position: 'relative' }}>
+          <div className="admin-topbar__right">
             {!isChef ? (
-              <div style={{ position: 'relative' }}>
+              <div className="admin-topbar__popover-anchor" ref={notifWrapRef}>
                 <button
                   type="button"
-                  className={`btn btn-sm ${
+                  className={`btn btn-sm admin-util-btn ${
                     activeNotifications.some((n) => n.type === NOTIFICATION_TYPES.FOOD_SERVING_DELAY)
                       ? 'btn-danger'
                       : activeNotifications.length > 0
                         ? 'btn-primary'
                         : 'btn-outline'
                   }`}
-                  onClick={() => setNotifOpen((cur) => !cur)}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setNotifOpen((cur) => !cur);
+                  }}
+                  title={`Workflow Alerts (${activeNotifications.length})`}
                   aria-label="In-App Workflow Notifications"
+                  aria-expanded={notifOpen}
                 >
                   <Bell size={14} />
-                  Alerts ({activeNotifications.length})
+                  <span className="admin-util-hide-compact">Alerts</span>
+                  <span>({activeNotifications.length})</span>
                 </button>
 
                 {notifOpen ? (
                   <div
-                    className="card"
+                    className="card admin-topbar-popover admin-topbar-popover--alerts"
                     role="dialog"
                     aria-label="Admin Workflow Notifications"
-                    style={{
-                      position: 'absolute',
-                      top: 'calc(100% + 8px)',
-                      right: 0,
-                      width: 390,
-                      maxWidth: '92vw',
-                      maxHeight: 440,
-                      overflowY: 'auto',
-                      zIndex: 90,
-                      padding: '0.9rem',
-                      boxShadow: '0 18px 42px rgba(15, 29, 53, 0.25)',
-                    }}
                   >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        paddingBottom: '0.5rem',
-                        marginBottom: '0.6rem',
-                        borderBottom: '1px solid var(--border-default)',
-                      }}
-                    >
-                      <strong style={{ color: 'var(--brand-navy)', fontSize: '0.92rem' }}>
-                        Workflow Alerts ({activeNotifications.length})
-                      </strong>
+                    <div className="admin-topbar-popover__head">
+                      <strong>Workflow Alerts ({activeNotifications.length})</strong>
                       <button
                         type="button"
                         className="btn btn-outline btn-sm"
@@ -397,7 +388,15 @@ export default function AdminLayout() {
                                 fontSize: '0.82rem',
                               }}
                             >
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  marginBottom: 4,
+                                }}
+                              >
                                 <strong
                                   style={{
                                     display: 'inline-flex',
@@ -416,7 +415,16 @@ export default function AdminLayout() {
                               <div style={{ color: 'var(--brand-navy)', fontWeight: 600 }}>
                                 {n.message}
                               </div>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6, gap: 6, flexWrap: 'wrap' }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  marginTop: 6,
+                                  gap: 6,
+                                  flexWrap: 'wrap',
+                                }}
+                              >
                                 <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
                                   {isDelay && n.kitchenReadyAt
                                     ? `Ready: ${formatOrderTime(n.kitchenReadyAt)}`
@@ -455,31 +463,187 @@ export default function AdminLayout() {
               </div>
             ) : null}
 
-            {!isChef && incomingNewCount > 0 ? (
-              <Link to="/orders" className="badge badge-unavailable" style={{ padding: '0.36rem 0.78rem' }}>
-                <Bell size={13} />
-                {incomingNewCount} NEW / PENDING
-              </Link>
-            ) : activeKitchenCount > 0 ? (
-              <Link to="/kitchen" className="badge badge-silver" style={{ padding: '0.36rem 0.78rem' }}>
-                <Bell size={13} />
-                {activeKitchenCount} IN KITCHEN
+            {isChef && activeKitchenCount > 0 ? (
+              <Link
+                to="/kitchen"
+                className="badge badge-silver admin-status-chip"
+                title={`${activeKitchenCount} orders in kitchen`}
+              >
+                <Bell size={12} />
+                <span>{activeKitchenCount} KITCHEN</span>
               </Link>
             ) : null}
 
-            <span className={`badge ${health?.dbConnected ? 'badge-available' : 'badge-unavailable'}`}>
-              {health?.dbConnected ? 'MongoDB Connected' : 'DB Disconnected'}
+            <span
+              className={`badge admin-db-badge ${
+                health?.dbConnected ? 'badge-available' : 'badge-unavailable'
+              }`}
+              title={health?.dbConnected ? 'MongoDB Atlas Connected' : 'MongoDB Disconnected'}
+            >
+              <span
+                className={`admin-db-dot ${
+                  health?.dbConnected ? 'admin-db-dot--ok' : 'admin-db-dot--err'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="admin-db-text-long">MongoDB </span>
+              <span>{health?.dbConnected ? 'Live' : 'Offline'}</span>
             </span>
 
             <button
               type="button"
-              className="btn btn-outline btn-sm"
+              className="btn btn-outline btn-sm admin-util-btn"
               onClick={() => refreshAllData({ notify: true })}
               disabled={loadingData}
               title="Refresh from MongoDB Atlas backend API"
             >
-              <RefreshCw size={14} className={loadingData ? 'spin' : undefined} />
-              {loadingData ? 'Syncing...' : 'Sync'}
+              <RefreshCw size={13} className={loadingData ? 'spin' : undefined} />
+              <span>{loadingData ? 'Sync...' : 'Sync'}</span>
+            </button>
+
+            {!isChef ? (
+              <div className="admin-topbar__popover-anchor" ref={moreMenuWrapRef}>
+                <button
+                  type="button"
+                  className={`btn btn-sm admin-util-btn ${
+                    isSecondaryRouteActive || moreMenuOpen ? 'btn-primary' : 'btn-outline'
+                  }`}
+                  onClick={() => {
+                    setNotifOpen(false);
+                    setMoreMenuOpen((cur) => !cur);
+                  }}
+                  title="Operations Pages & Customer Sites"
+                  aria-label="More Operations & Customer Sites"
+                  aria-expanded={moreMenuOpen}
+                >
+                  <LayoutGrid size={13} />
+                  <span>More</span>
+                  <ChevronDown size={12} />
+                </button>
+
+                {moreMenuOpen ? (
+                  <div
+                    className="card admin-topbar-popover admin-topbar-popover--utility"
+                    role="dialog"
+                    aria-label="Operations & External Sites"
+                  >
+                    <div className="admin-topbar-popover__head">
+                      <div>
+                        <strong>Operations & Tools</strong>
+                        <div className="admin-utility-user">Signed in: {user.adminId}</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => setMoreMenuOpen(false)}
+                        aria-label="Close menu"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+
+                    <div className="admin-utility-section">
+                      <div className="admin-utility-section__label">Pages & Management</div>
+                      <nav className="admin-utility-list" aria-label="Additional Admin Pages">
+                        {SECONDARY_NAV_ITEMS.map((item) => {
+                          const Icon = item.icon;
+                          const badge = item.to === '/kitchen' ? activeKitchenCount : 0;
+                          return (
+                            <NavLink
+                              key={item.to}
+                              to={item.to}
+                              onClick={() => setMoreMenuOpen(false)}
+                              className={({ isActive }) =>
+                                `admin-utility-link ${isActive ? 'admin-utility-link--active' : ''}`
+                              }
+                            >
+                              <span className="admin-utility-link__left">
+                                <Icon size={15} />
+                                <span>{item.label}</span>
+                              </span>
+                              {badge > 0 ? <span className="admin-utility-pill">{badge}</span> : null}
+                            </NavLink>
+                          );
+                        })}
+                      </nav>
+                    </div>
+
+                    <div className="admin-utility-section">
+                      <div className="admin-utility-section__label">Customer & Public Sites</div>
+                      <div className="admin-utility-list">
+                        {orderingUrlResolution.isValid ? (
+                          <a
+                            href={orderingUrlResolution.baseOrderUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() => setMoreMenuOpen(false)}
+                            className="admin-utility-link"
+                          >
+                            <span className="admin-utility-link__left">
+                              <ExternalLink size={15} />
+                              <span>Customer Ordering Site</span>
+                            </span>
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled
+                            title={orderingUrlResolution.errorMessage}
+                            className="admin-utility-link admin-utility-link--disabled"
+                          >
+                            <span className="admin-utility-link__left">
+                              <ExternalLink size={15} />
+                              <span>Ordering URL Not Set</span>
+                            </span>
+                          </button>
+                        )}
+
+                        {availabilityUrlResolution.baseAvailabilityUrl ? (
+                          <a
+                            href={availabilityUrlResolution.baseAvailabilityUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() => setMoreMenuOpen(false)}
+                            className="admin-utility-link"
+                          >
+                            <span className="admin-utility-link__left">
+                              <ExternalLink size={15} />
+                              <span>Public Availability Site</span>
+                            </span>
+                          </a>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              className={`btn btn-sm admin-util-btn ${
+                isFullScreen ? 'btn-primary' : 'btn-outline'
+              } admin-fullscreen-btn`}
+              onClick={handleToggleFullScreen}
+              title={isFullScreen ? 'Exit Full Screen (Esc)' : 'Full Desktop Screen (F11)'}
+              aria-label={isFullScreen ? 'Exit Full Screen' : 'Full Desktop Screen'}
+              aria-pressed={isFullScreen}
+            >
+              {isFullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              <span className="admin-fullscreen-btn__label">
+                {isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-outline btn-sm admin-util-btn admin-logout-btn"
+              onClick={handleLogout}
+              title={`Logout (${user.adminId})`}
+              aria-label={`Logout (${user.adminId})`}
+            >
+              <LogOut size={13} />
+              <span>Logout</span>
             </button>
           </div>
         </header>
