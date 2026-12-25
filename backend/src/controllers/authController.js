@@ -10,6 +10,7 @@ import {
   User,
   verifyUserPassword,
 } from '../models/User.js';
+import { StaffSession } from '../models/StaffSession.js';
 import { Table } from '../models/Table.js';
 import { TableAssignment } from '../models/TableAssignment.js';
 import { recordAuditLog, recordAuditLogAsync } from '../services/auditService.js';
@@ -17,8 +18,10 @@ import { emitRoleEvent } from '../services/socketService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
 import { normalizeUserRole } from '../utils/userRoles.js';
 
-function formatUserResponse(user) {
+function formatUserResponse(user, sessionMeta = null) {
   if (!user) return null;
+  const configuredName =
+    sessionMeta?.isConfigured && sessionMeta.displayName ? sessionMeta.displayName : '';
   return {
     id: String(user._id),
     _id: String(user._id),
@@ -27,6 +30,9 @@ function formatUserResponse(user) {
     role: normalizeUserRole(user.role),
     isActive: Boolean(user.isActive),
     createdBy: user.createdBy || '',
+    billingDisplayName: configuredName || user.name || user.adminId || '',
+    billingDisplayConfigured: Boolean(configuredName),
+    sessionId: sessionMeta?.sessionId || '',
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
@@ -131,8 +137,9 @@ export const initializeOwnerSetup = asyncHandler(async (req, res) => {
     return { adminDoc: createdAdmin, chefDoc: createdChef };
   });
 
+  const sid = new mongoose.Types.ObjectId().toString();
   const token = jwt.sign(
-    { sub: String(adminDoc._id), adminId: adminDoc.adminId, role: 'ADMIN' },
+    { sub: String(adminDoc._id), adminId: adminDoc.adminId, role: 'ADMIN', sid },
     env.jwtSecret,
     { expiresIn: env.jwtExpiresIn }
   );
@@ -141,7 +148,7 @@ export const initializeOwnerSetup = asyncHandler(async (req, res) => {
     res,
     {
       token,
-      user: formatUserResponse(adminDoc),
+      user: formatUserResponse(adminDoc, { sessionId: sid }),
       chefCreated: chefDoc ? formatUserResponse(chefDoc) : null,
     },
     'Initial Admin and Chef access configured securely.',
@@ -188,8 +195,9 @@ export const login = asyncHandler(async (req, res) => {
     User.updateOne({ _id: user._id }, { $set: { normalizedId: expectedNorm } }).catch(() => {});
   }
 
+  const sid = new mongoose.Types.ObjectId().toString();
   const token = jwt.sign(
-    { sub: String(user._id), adminId: user.adminId, role: normalizedRole },
+    { sub: String(user._id), adminId: user.adminId, role: normalizedRole, sid },
     env.jwtSecret,
     { expiresIn: env.jwtExpiresIn }
   );
@@ -206,18 +214,215 @@ export const login = asyncHandler(async (req, res) => {
     res,
     {
       token,
-      user: formatUserResponse(user),
+      user: formatUserResponse(user, { sessionId: sid }),
     },
     'Signed in successfully.'
   );
 });
 
 export const logout = asyncHandler(async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      const decoded = jwt.verify(token, env.jwtSecret, { ignoreExpiration: true });
+      const sid = String(decoded?.sid || '').trim();
+      if (sid) {
+        await StaffSession.deleteOne({ sessionKey: sid }).catch(() => {});
+        await cacheInvalidate(`user:billing-session:${sid}`);
+      }
+    }
+  } catch {
+    // ignore malformed token during logout
+  }
   return sendSuccess(res, { loggedOut: true }, 'Logged out successfully.');
 });
 
 export const getCurrentUser = asyncHandler(async (req, res) => {
   return sendSuccess(res, { user: req.user }, 'Authenticated user profile.');
+});
+
+export const updateSessionBillingDisplayName = asyncHandler(async (req, res) => {
+  const rawName = String(req.body?.displayName ?? '').trim().replace(/\s+/g, ' ');
+  if (rawName.length < 2 || rawName.length > 60) {
+    return sendError(res, 'Billing display name must be between 2 and 60 characters.', 400);
+  }
+  if (!/^[\p{L}\p{N}\s.'-]+$/u.test(rawName)) {
+    return sendError(
+      res,
+      'Billing display name contains unsupported characters.',
+      400
+    );
+  }
+
+  // Prevent impersonating another distinct staff account's login ID
+  const otherAccounts = await User.find({
+    _id: { $ne: req.user.id },
+  })
+    .select('adminId')
+    .lean();
+  const normalizedTarget = normalizeUserIdKey(rawName);
+  const matchingOtherId = otherAccounts.find(
+    (acc) => normalizeUserIdKey(acc.adminId) === normalizedTarget
+  );
+  if (matchingOtherId) {
+    return sendError(
+      res,
+      `Display name "${rawName}" matches another staff account ID (${matchingOtherId.adminId}) and cannot be used.`,
+      403
+    );
+  }
+
+  const sid = String(req.user.sessionId || `fallback-${req.user.id}`).trim();
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+  await StaffSession.findOneAndUpdate(
+    { sessionKey: sid },
+    {
+      $set: {
+        user: req.user.id,
+        adminId: req.user.adminId,
+        role: req.user.role,
+        displayName: rawName,
+        isConfigured: true,
+        expiresAt,
+      },
+    },
+    { upsert: true, returnDocument: 'after' }
+  );
+
+  await cacheInvalidate(`user:billing-session:${sid}`);
+
+  await recordAuditLog({
+    actor: req.user,
+    action: 'STAFF_BILLING_NAME_SET',
+    entityType: 'USER',
+    entityId: String(req.user.id),
+    summary: `Authenticated user "${req.user.adminId}" set session Billed By name to "${rawName}"`,
+  });
+
+  return sendSuccess(
+    res,
+    {
+      billingDisplayName: rawName,
+      billingDisplayConfigured: true,
+      sessionId: sid,
+      user: {
+        ...req.user,
+        billingDisplayName: rawName,
+        billingDisplayConfigured: true,
+      },
+    },
+    `Billed By name set to "${rawName}" for this login session.`
+  );
+});
+
+export const listAdminBillingAccounts = asyncHandler(async (req, res) => {
+  const admins = await User.find({ role: { $in: ['ADMIN', 'OWNER'] } })
+    .select('-passwordHash')
+    .sort({ createdAt: 1 })
+    .lean();
+  return sendSuccess(res, admins.map((a) => formatUserResponse(a)));
+});
+
+export const createAdminBillingAccount = asyncHandler(async (req, res) => {
+  const { adminId, name, password } = req.body || {};
+  const cleanId = String(adminId || '').trim();
+  const cleanName = String(name || '').trim();
+  const rawPass = String(password || '');
+
+  if (cleanId.length < 3) {
+    return sendError(res, 'Staff User ID must be at least 3 characters.', 400);
+  }
+  if (cleanName.length < 2) {
+    return sendError(res, 'Staff full name must be at least 2 characters.', 400);
+  }
+  if (rawPass.length < 6) {
+    return sendError(res, 'Password must be at least 6 characters.', 400);
+  }
+
+  const existing = await findUserByLoginId(cleanId, { select: '_id adminId', lean: true });
+  if (existing) {
+    return sendError(res, `User ID "${cleanId}" is already in use (${existing.adminId}).`, 409);
+  }
+
+  const passwordHash = await hashUserPassword(rawPass);
+  const created = await User.create({
+    adminId: cleanId,
+    normalizedId: normalizeUserIdKey(cleanId),
+    name: cleanName,
+    role: 'ADMIN',
+    passwordHash,
+    isActive: true,
+    createdBy: req.user.adminId,
+  });
+
+  await recordAuditLog({
+    actor: req.user,
+    action: 'BILLING_STAFF_CREATED',
+    entityType: 'USER',
+    entityId: String(created._id),
+    summary: `Created Admin/Billing staff account "${cleanId}" (${cleanName})`,
+  });
+
+  return sendSuccess(
+    res,
+    formatUserResponse(created),
+    `Billing staff account ${cleanId} created.`,
+    201
+  );
+});
+
+export const updateAdminBillingAccount = asyncHandler(async (req, res) => {
+  const targetId = String(req.params.id || '').trim();
+  if (!mongoose.Types.ObjectId.isValid(targetId)) {
+    return sendError(res, 'Staff account not found.', 404);
+  }
+  const target = await User.findOne({ _id: targetId, role: { $in: ['ADMIN', 'OWNER'] } });
+  if (!target) {
+    return sendError(res, 'Staff account not found.', 404);
+  }
+
+  const { name, password, isActive } = req.body || {};
+  if (isActive === false && String(target._id) === String(req.user.id)) {
+    return sendError(res, 'You cannot deactivate your own active Admin account.', 409);
+  }
+  if (isActive === false) {
+    const activeAdmins = await User.countDocuments({
+      _id: { $ne: target._id },
+      role: { $in: ['ADMIN', 'OWNER'] },
+      isActive: { $ne: false },
+    });
+    if (activeAdmins < 1) {
+      return sendError(res, 'At least one active Admin account must remain enabled.', 409);
+    }
+  }
+
+  if (name !== undefined && String(name).trim().length >= 2) {
+    target.name = String(name).trim();
+  }
+  if (isActive !== undefined) {
+    target.isActive = Boolean(isActive);
+  }
+  if (password !== undefined && String(password) !== '') {
+    if (String(password).length < 6) {
+      return sendError(res, 'New password must be at least 6 characters.', 400);
+    }
+    target.passwordHash = await hashUserPassword(String(password));
+  }
+
+  await target.save();
+  await cacheInvalidate(`user:auth:${String(target._id)}`);
+
+  await recordAuditLog({
+    actor: req.user,
+    action: 'BILLING_STAFF_UPDATED',
+    entityType: 'USER',
+    entityId: String(target._id),
+    summary: `Updated Admin/Billing account "${target.adminId}"`,
+  });
+
+  return sendSuccess(res, formatUserResponse(target), `Account ${target.adminId} updated.`);
 });
 
 export const changeOwnPassword = asyncHandler(async (req, res) => {

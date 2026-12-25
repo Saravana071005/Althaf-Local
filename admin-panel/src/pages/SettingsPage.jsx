@@ -15,6 +15,8 @@ import {
   Eye,
   EyeOff,
   AlertTriangle,
+  Printer,
+  Users,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -30,6 +32,8 @@ import {
 } from '../api/client';
 import QrCodeDisplay from '../components/QrCodeDisplay';
 import { useAdmin } from '../context/AdminContext';
+import { GST_MODES } from '../utils/takeawayTax';
+import { buildTestPrintHtml, printReceiptHtmlWithBridge } from '../utils/thermalReceipt';
 
 export default function SettingsPage() {
   const {
@@ -38,6 +42,9 @@ export default function SettingsPage() {
     health,
     chefAccounts,
     waiterAccounts,
+    adminStaffAccounts,
+    printerConfig,
+    systemPrinters,
     saveSettings,
     fetchHealth,
     loadChefAccounts,
@@ -48,6 +55,11 @@ export default function SettingsPage() {
     createWaiterAccount,
     updateWaiterAccount,
     deleteWaiterAccount,
+    loadAdminStaffAccounts,
+    createAdminStaffAccount,
+    updateAdminStaffAccount,
+    loadPrinterSetup,
+    savePrinterConfig,
     fetchTableReleasePasswordStatus,
     updateTableReleasePassword,
     changeOwnPassword,
@@ -67,6 +79,13 @@ export default function SettingsPage() {
   const [waiterEditDraftById, setWaiterEditDraftById] = useState({});
   const [savingWaiterId, setSavingWaiterId] = useState('');
   const [syncingWaiters, setSyncingWaiters] = useState(false);
+  const [newStaff, setNewStaff] = useState({ adminId: '', name: '', password: '' });
+  const [creatingStaff, setCreatingStaff] = useState(false);
+  const [staffResetPassById, setStaffResetPassById] = useState({});
+  const [savingStaffId, setSavingStaffId] = useState('');
+  const [printerDraft, setPrinterDraft] = useState(printerConfig);
+  const [loadingPrinters, setLoadingPrinters] = useState(false);
+  const [testingPrinter, setTestingPrinter] = useState(false);
   const [adminPassForm, setAdminPassForm] = useState({ currentPassword: '', newPassword: '' });
   const [updatingOwnPass, setUpdatingOwnPass] = useState(false);
   const [releasePassStatus, setReleasePassStatus] = useState({
@@ -87,12 +106,18 @@ export default function SettingsPage() {
   useEffect(() => {
     loadChefAccounts().catch(() => {});
     loadWaiterAccounts().catch(() => {});
+    loadAdminStaffAccounts().catch(() => {});
+    loadPrinterSetup().catch(() => {});
     fetchTableReleasePasswordStatus()
       .then((st) => {
         if (st) setReleasePassStatus(st);
       })
       .catch(() => {});
-  }, [loadChefAccounts, loadWaiterAccounts, fetchTableReleasePasswordStatus]);
+  }, [loadChefAccounts, loadWaiterAccounts, loadAdminStaffAccounts, loadPrinterSetup, fetchTableReleasePasswordStatus]);
+
+  useEffect(() => {
+    setPrinterDraft(printerConfig);
+  }, [printerConfig]);
 
   const [form, setForm] = useState({
     restaurantName: 'ALTHAF FOOD COURT',
@@ -107,6 +132,12 @@ export default function SettingsPage() {
     availabilityAppUrl: AVAILABILITY_APP_URL,
     waiterAppUrl: ENV_WAITER_APP_URL || WAITER_APP_URL,
     servingDelayThresholdMinutes: 8,
+    gstEnabled: false,
+    gstMode: GST_MODES.NONE,
+    cgstRatePercent: 0,
+    sgstRatePercent: 0,
+    igstRatePercent: 0,
+    gstin: '',
   });
   const [upiFile, setUpiFile] = useState(null);
   const [upiPreview, setUpiPreview] = useState('');
@@ -187,6 +218,12 @@ export default function SettingsPage() {
         AVAILABILITY_APP_URL,
       waiterAppUrl: ENV_WAITER_APP_URL || settings.waiterAppUrl || WAITER_APP_URL,
       servingDelayThresholdMinutes: Number(settings.servingDelayThresholdMinutes || 8),
+      gstEnabled: Boolean(settings.gstEnabled),
+      gstMode: settings.gstMode || GST_MODES.NONE,
+      cgstRatePercent: Number(settings.cgstRatePercent || 0),
+      sgstRatePercent: Number(settings.sgstRatePercent || 0),
+      igstRatePercent: Number(settings.igstRatePercent || 0),
+      gstin: settings.gstin || '',
     });
     setUpiPreview(settings.upiQrImageUrl || '');
     setUpiFile(null);
@@ -217,6 +254,21 @@ export default function SettingsPage() {
         'error'
       );
       return;
+    }
+    if (form.gstEnabled) {
+      if (form.gstMode === GST_MODES.CGST_SGST) {
+        const sum = Number(form.cgstRatePercent || 0) + Number(form.sgstRatePercent || 0);
+        if (sum <= 0) {
+          showToast('Enter positive CGST and/or SGST percentage, or disable GST.', 'error');
+          return;
+        }
+      } else if (form.gstMode === GST_MODES.IGST && Number(form.igstRatePercent || 0) <= 0) {
+        showToast('Enter a positive IGST percentage, or disable GST.', 'error');
+        return;
+      } else if (form.gstMode === GST_MODES.NONE) {
+        showToast('Choose CGST+SGST or IGST tax mode when GST is enabled.', 'error');
+        return;
+      }
     }
     const fd = new FormData();
     Object.entries(form).forEach(([k, v]) => fd.append(k, String(v)));
@@ -490,6 +542,110 @@ export default function SettingsPage() {
             </div>
           ) : null}
         </div>
+
+        <hr style={{ border: 'none', borderTop: '1px solid var(--color-border)' }} />
+
+        <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', color: 'var(--color-burgundy-dark)' }}>
+          Takeaway Billing Tax / GST Configuration
+        </h3>
+        <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+          Configure GST only if applicable. When disabled, Takeaway bills show Subtotal = Grand Total with zero tax lines.
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: '0.88rem', cursor: 'pointer' }}>
+            <input
+              id="s-gst-enabled"
+              type="checkbox"
+              checked={Boolean(form.gstEnabled)}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                setForm((prev) => ({
+                  ...prev,
+                  gstEnabled: enabled,
+                  gstMode: enabled
+                    ? (prev.gstMode === GST_MODES.NONE ? GST_MODES.CGST_SGST : prev.gstMode)
+                    : GST_MODES.NONE,
+                }));
+              }}
+            />
+            Enable Tax / GST on Takeaway Bills
+          </label>
+        </div>
+
+        {form.gstEnabled ? (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem', padding: '0.9rem', borderRadius: 'var(--radius-sm)', background: 'var(--color-ivory)', border: '1px solid var(--color-border)' }}>
+            <div>
+              <label htmlFor="s-gst-mode" className="form-label">GST Mode</label>
+              <select
+                id="s-gst-mode"
+                className="select-field"
+                value={form.gstMode}
+                onChange={(e) => setForm((prev) => ({ ...prev, gstMode: e.target.value }))}
+              >
+                <option value={GST_MODES.CGST_SGST}>CGST + SGST (Split)</option>
+                <option value={GST_MODES.IGST}>IGST (Single)</option>
+              </select>
+            </div>
+
+            {form.gstMode === GST_MODES.CGST_SGST ? (
+              <>
+                <div>
+                  <label htmlFor="s-cgst-rate" className="form-label">CGST (%)</label>
+                  <input
+                    id="s-cgst-rate"
+                    type="number"
+                    min="0"
+                    max="50"
+                    step="0.1"
+                    className="input-field"
+                    value={form.cgstRatePercent}
+                    onChange={(e) => setForm((prev) => ({ ...prev, cgstRatePercent: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="s-sgst-rate" className="form-label">SGST (%)</label>
+                  <input
+                    id="s-sgst-rate"
+                    type="number"
+                    min="0"
+                    max="50"
+                    step="0.1"
+                    className="input-field"
+                    value={form.sgstRatePercent}
+                    onChange={(e) => setForm((prev) => ({ ...prev, sgstRatePercent: e.target.value }))}
+                  />
+                </div>
+              </>
+            ) : (
+              <div>
+                <label htmlFor="s-igst-rate" className="form-label">IGST (%)</label>
+                <input
+                  id="s-igst-rate"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  className="input-field"
+                  value={form.igstRatePercent}
+                  onChange={(e) => setForm((prev) => ({ ...prev, igstRatePercent: e.target.value }))}
+                />
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="s-gstin" className="form-label">GSTIN (Optional)</label>
+              <input
+                id="s-gstin"
+                className="input-field"
+                placeholder="e.g. 33AABCU9603R1ZM"
+                maxLength={24}
+                value={form.gstin}
+                onChange={(e) => setForm((prev) => ({ ...prev, gstin: e.target.value.toUpperCase() }))}
+              />
+            </div>
+          </div>
+        ) : null}
 
         <hr style={{ border: 'none', borderTop: '1px solid var(--color-border)' }} />
 
@@ -1017,6 +1173,267 @@ export default function SettingsPage() {
             </table>
           </div>
         )}
+
+        <hr style={{ border: 'none', borderTop: '1px solid var(--color-border)' }} />
+
+        {/* Thermal Printer Configuration */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div>
+            <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', color: 'var(--color-burgundy-dark)', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Printer size={18} /> Thermal Printer Preferences (Windows EXE)
+            </h3>
+            <div style={{ fontSize: '0.82rem', color: 'var(--color-muted)', marginTop: 2 }}>
+              Choose your default 58mm/80mm thermal printer and run a test slip before counter rush.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            disabled={loadingPrinters}
+            onClick={async () => {
+              setLoadingPrinters(true);
+              try {
+                await loadPrinterSetup();
+              } finally {
+                setLoadingPrinters(false);
+              }
+            }}
+          >
+            <RefreshCw size={13} className={loadingPrinters ? 'spin' : undefined} /> Refresh Printers
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.8rem', padding: '1rem', borderRadius: 'var(--radius-md)', background: 'var(--color-ivory)', border: '1px solid var(--color-border)' }}>
+          <div>
+            <label htmlFor="settings-printer-name" className="form-label">Default Printer</label>
+            <select
+              id="settings-printer-name"
+              className="select-field"
+              value={printerDraft.printerName || ''}
+              onChange={(e) => setPrinterDraft((p) => ({ ...p, printerName: e.target.value }))}
+              disabled={!window.__ALTAF_DESKTOP__?.isDesktop}
+            >
+              <option value="">
+                {systemPrinters.length === 1
+                  ? `Auto (${systemPrinters[0].name})`
+                  : window.__ALTAF_DESKTOP__?.isDesktop
+                    ? '-- Select Thermal Printer --'
+                    : 'Windows Printers available in Desktop EXE'}
+              </option>
+              {systemPrinters.map((pr) => (
+                <option key={pr.name} value={pr.name}>
+                  {pr.displayName || pr.name} ({pr.statusLabel})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="settings-paper-width" className="form-label">Paper Width</label>
+            <select
+              id="settings-paper-width"
+              className="select-field"
+              value={Number(printerDraft.paperWidthMm) === 58 ? 58 : 80}
+              onChange={(e) => setPrinterDraft((p) => ({ ...p, paperWidthMm: Number(e.target.value) === 58 ? 58 : 80 }))}
+            >
+              <option value={80}>80mm Standard Roll</option>
+              <option value={58}>58mm Compact Roll</option>
+            </select>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => savePrinterConfig(printerDraft)}
+            >
+              Save Printer Settings
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={testingPrinter}
+              onClick={async () => {
+                setTestingPrinter(true);
+                try {
+                  const html = buildTestPrintHtml({
+                    printerName: printerDraft.printerName || systemPrinters[0]?.name || 'Default',
+                    paperWidthMm: Number(printerDraft.paperWidthMm) === 58 ? 58 : 80,
+                    settings,
+                    billedByName: user?.billingDisplayName || user?.name || 'Admin',
+                  });
+                  const r = await printReceiptHtmlWithBridge({
+                    html,
+                    printerName: printerDraft.printerName || '',
+                    paperWidthMm: Number(printerDraft.paperWidthMm) === 58 ? 58 : 80,
+                    silent: printerDraft.silentPrint !== false,
+                  });
+                  if (r.ok) showToast(`Test slip sent to ${r.printerName || 'printer'}.`, 'success');
+                  else showToast(r.error || 'Test print failed.', 'error');
+                } finally {
+                  setTestingPrinter(false);
+                }
+              }}
+            >
+              <Printer size={13} /> {testingPrinter ? 'Printing...' : 'Test Print'}
+            </button>
+          </div>
+        </div>
+
+        <hr style={{ border: 'none', borderTop: '1px solid var(--color-border)' }} />
+
+        {/* Admin / Counter Billing Staff Accounts */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div>
+            <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', color: 'var(--color-burgundy-dark)', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Users size={18} /> Admin &amp; Billing Staff Accounts
+            </h3>
+            <div style={{ fontSize: '0.84rem', color: 'var(--color-muted)', marginTop: 2 }}>
+              Create individual Admin / Counter staff logins so each cashier authenticates separately and cannot spoof another staff member&apos;s Billed By name.
+            </div>
+          </div>
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (newStaff.adminId.trim().length < 3 || !newStaff.name.trim() || newStaff.password.length < 6) {
+              showToast('Enter Staff Login ID (min 3 chars), Name, and Password (min 6 chars).', 'error');
+              return;
+            }
+            setCreatingStaff(true);
+            try {
+              await createAdminStaffAccount(newStaff);
+              setNewStaff({ adminId: '', name: '', password: '' });
+            } catch (err) {
+              showToast(err.message || 'Unable to create billing staff account.', 'error');
+            } finally {
+              setCreatingStaff(false);
+            }
+          }}
+          style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.75rem', alignItems: 'end', padding: '1rem', borderRadius: 'var(--radius-md)', background: 'var(--color-ivory)', border: '1px solid var(--color-border)' }}
+        >
+          <div>
+            <label htmlFor="new-staff-id" className="form-label">Staff Login ID *</label>
+            <input
+              id="new-staff-id"
+              className="input-field"
+              placeholder="e.g. COUNTER-02"
+              value={newStaff.adminId}
+              onChange={(e) => setNewStaff((p) => ({ ...p, adminId: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label htmlFor="new-staff-name" className="form-label">Default Staff Name *</label>
+            <input
+              id="new-staff-name"
+              className="input-field"
+              placeholder="Cashier Name"
+              value={newStaff.name}
+              onChange={(e) => setNewStaff((p) => ({ ...p, name: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label htmlFor="new-staff-pass" className="form-label">Password * (min 6 chars)</label>
+            <input
+              id="new-staff-pass"
+              type="password"
+              className="input-field"
+              placeholder="Enter password"
+              value={newStaff.password}
+              onChange={(e) => setNewStaff((p) => ({ ...p, password: e.target.value }))}
+            />
+          </div>
+          <button type="submit" className="btn btn-primary" disabled={creatingStaff}>
+            <UserPlus size={15} /> {creatingStaff ? 'Creating...' : 'Create Staff Login'}
+          </button>
+        </form>
+
+        {adminStaffAccounts.length > 0 ? (
+          <div className="data-table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Login ID</th>
+                  <th>Name / Role</th>
+                  <th>Status</th>
+                  <th>Reset Password</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {adminStaffAccounts.map((st) => {
+                  const isBusy = savingStaffId === st.id;
+                  const pwd = staffResetPassById[st.id] || '';
+                  return (
+                    <tr key={st.id}>
+                      <td><strong>{st.adminId}</strong></td>
+                      <td>
+                        <div>{st.name || 'Admin Staff'}</div>
+                        <span className="badge badge-silver" style={{ fontSize: '0.68rem' }}>{st.role}</span>
+                      </td>
+                      <td>
+                        <span className={`badge ${st.isActive ? 'badge-available' : 'badge-unavailable'}`}>
+                          {st.isActive ? 'Active' : 'Disabled'}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6, maxWidth: 220 }}>
+                          <input
+                            type="password"
+                            className="input-field"
+                            placeholder="New password"
+                            value={pwd}
+                            onChange={(e) => setStaffResetPassById((p) => ({ ...p, [st.id]: e.target.value }))}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            disabled={isBusy || pwd.length < 6}
+                            onClick={async () => {
+                              setSavingStaffId(st.id);
+                              try {
+                                await updateAdminStaffAccount(st.id, { password: pwd });
+                                setStaffResetPassById((p) => ({ ...p, [st.id]: '' }));
+                              } catch (err) {
+                                showToast(err.message || 'Password update failed.', 'error');
+                              } finally {
+                                setSavingStaffId('');
+                              }
+                            }}
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        {st.role !== 'OWNER' ? (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setSavingStaffId(st.id);
+                              try {
+                                await updateAdminStaffAccount(st.id, { isActive: !st.isActive });
+                              } catch (err) {
+                                showToast(err.message || 'Status update failed.', 'error');
+                              } finally {
+                                setSavingStaffId('');
+                              }
+                            }}
+                          >
+                            {st.isActive ? 'Disable' : 'Activate'}
+                          </button>
+                        ) : (
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Primary Owner</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
 
         <hr style={{ border: 'none', borderTop: '1px solid var(--color-border)' }} />
 

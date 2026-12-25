@@ -10,10 +10,20 @@ import {
 import BrandLogo from '../components/BrandLogo';
 import EmptyState from '../components/EmptyState';
 import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadges';
+import TakeawayReceiptModal from '../components/TakeawayReceiptModal';
 import { useAdmin } from '../context/AdminContext';
+import { formatProductCode, GST_MODES } from '../utils/takeawayTax';
 
 export default function BillingPage() {
-  const { orders, settings, markOrderPaid, showToast } = useAdmin();
+  const {
+    orders,
+    settings,
+    printerConfig,
+    markOrderPaid,
+    markTakeawayBillPaid,
+    logTakeawayPrintResult,
+    showToast,
+  } = useAdmin();
   const [tab, setTab] = useState('pending');
   const [search, setSearch] = useState('');
   const [billOrderId, setBillOrderId] = useState(null);
@@ -46,6 +56,8 @@ export default function BillingPage() {
       const matchQ =
         !q ||
         o.orderCode.toLowerCase().includes(q) ||
+        String(o.billNumber || '').toLowerCase().includes(q) ||
+        String(o.billedBy?.name || '').toLowerCase().includes(q) ||
         formatTableLabel(o.tableNumber, o.orderType).toLowerCase().includes(q);
       return matchTab && matchQ;
     });
@@ -75,7 +87,12 @@ export default function BillingPage() {
     if (markingId === orderId) return;
     setMarkingId(orderId);
     try {
-      await markOrderPaid(orderId);
+      const target = normalizedOrders.find((o) => o._id === orderId);
+      if (target?.orderType === 'TAKEAWAY') {
+        await markTakeawayBillPaid(orderId, {});
+      } else {
+        await markOrderPaid(orderId);
+      }
     } catch (err) {
       showToast(err.message || 'Unable to verify payment.', 'error');
     } finally {
@@ -141,8 +158,18 @@ export default function BillingPage() {
                   return (
                     <tr key={ord._id}>
                       <td>
-                        <strong>{ord.orderCode}</strong>
+                        <strong>{ord.billNumber || ord.orderCode}</strong>
+                        {ord.orderType === 'TAKEAWAY' ? (
+                          <span className="badge badge-navy" style={{ marginLeft: 6, fontSize: '0.66rem', padding: '0.08rem 0.4rem' }}>
+                            TAKEAWAY
+                          </span>
+                        ) : null}
                         <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{formatOrderDateTime(ord.createdAt)}</div>
+                        {ord.billedBy?.name ? (
+                          <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)' }}>
+                            Billed By: <strong>{ord.billedBy.name}</strong>
+                          </div>
+                        ) : null}
                         {(ord.customerName || ord.customerMobile) ? (
                           <div style={{ fontSize: '0.76rem', color: 'var(--brand-navy)', fontWeight: 600 }}>
                             {ord.customerName || 'Guest'}
@@ -151,7 +178,15 @@ export default function BillingPage() {
                         ) : null}
                       </td>
                       <td>{formatTableLabel(ord.tableNumber, ord.orderType)}</td>
-                      <td style={{ maxWidth: 240 }}>{ord.items.map((i) => `${i.productName} ×${i.quantity}`).join(', ')}</td>
+                      <td style={{ maxWidth: 240 }}>
+                        {ord.items
+                          .map((i) =>
+                            ord.orderType === 'TAKEAWAY'
+                              ? `#${formatProductCode(i)} ${i.productName} ×${i.quantity}`
+                              : `${i.productName} ×${i.quantity}`
+                          )
+                          .join(', ')}
+                      </td>
                       <td>
                         <strong>{formatCurrency(ord.totalAmount)}</strong>
                         {(Number(ord.productOfferDiscountAmount || 0) > 0 ||
@@ -199,7 +234,20 @@ export default function BillingPage() {
         </div>
       )}
 
-      {billOrder ? (
+      {billOrder && billOrder.orderType === 'TAKEAWAY' ? (
+        <TakeawayReceiptModal
+          bill={billOrder}
+          settings={settings}
+          printerConfig={printerConfig}
+          initialPrintError={billOrder.lastPrintStatus === 'FAILED' ? billOrder.lastPrintError || '' : ''}
+          onClose={() => setBillOrderId(null)}
+          onMarkPaid={markTakeawayBillPaid}
+          onLogPrintResult={logTakeawayPrintResult}
+          showToast={showToast}
+        />
+      ) : null}
+
+      {billOrder && billOrder.orderType !== 'TAKEAWAY' ? (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal-card modal-card--sm">
             <div className="modal-header no-print">

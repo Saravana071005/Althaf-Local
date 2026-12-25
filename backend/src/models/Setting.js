@@ -71,6 +71,45 @@ const settingSchema = new mongoose.Schema(
       min: 1,
       max: 120,
     },
+    gstEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    gstMode: {
+      type: String,
+      enum: ['NONE', 'CGST_SGST', 'IGST'],
+      default: 'NONE',
+    },
+    gstRatePercent: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+    cgstRatePercent: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 50,
+    },
+    sgstRatePercent: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 50,
+    },
+    igstRatePercent: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+    gstin: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 20,
+    },
     tableReleasePasswordHash: {
       type: String,
       default: '',

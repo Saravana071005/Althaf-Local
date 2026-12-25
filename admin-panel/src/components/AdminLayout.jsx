@@ -23,6 +23,7 @@ import {
   Minimize2,
   LayoutGrid,
   ChevronDown,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -33,6 +34,7 @@ import {
 } from '../../../../shared/constants/orderStatus.js';
 import { formatOrderTime, formatTableLabel } from '../../../../shared/utils/formatters.js';
 import BrandLogo from './BrandLogo';
+import StaffSessionNameModal from './StaffSessionNameModal';
 import { resolveAvailabilityBaseUrl, resolveOrderingBaseUrl } from '../api/client';
 import { useAdmin } from '../context/AdminContext';
 import './AdminLayout.css';
@@ -86,9 +88,32 @@ export default function AdminLayout() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
+  const [staffNameModalOpen, setStaffNameModalOpen] = useState(false);
 
   const notifWrapRef = useRef(null);
   const moreMenuWrapRef = useRef(null);
+  const promptedSessionKeyRef = useRef('');
+
+  useEffect(() => {
+    if (!user || isChef) {
+      setStaffNameModalOpen(false);
+      promptedSessionKeyRef.current = '';
+      return;
+    }
+    const sessionKey = String(user.sessionId || user.id || user.adminId || '');
+    if (!user.billingDisplayConfigured && sessionKey && promptedSessionKeyRef.current !== sessionKey) {
+      promptedSessionKeyRef.current = sessionKey;
+      setStaffNameModalOpen(true);
+    }
+  }, [user, isChef]);
+
+  useEffect(() => {
+    const handleOpenStaffModal = () => {
+      if (!isChef && user) setStaffNameModalOpen(true);
+    };
+    window.addEventListener('altaf:open-staff-name-modal', handleOpenStaffModal);
+    return () => window.removeEventListener('altaf:open-staff-name-modal', handleOpenStaffModal);
+  }, [isChef, user]);
 
   const orderingUrlResolution = resolveOrderingBaseUrl(settings);
   const availabilityUrlResolution = resolveAvailabilityBaseUrl(settings);
@@ -502,6 +527,22 @@ export default function AdminLayout() {
             </button>
 
             {!isChef ? (
+              <button
+                type="button"
+                className={`btn btn-sm admin-util-btn ${
+                  user.billingDisplayConfigured ? 'btn-outline' : 'btn-primary'
+                }`}
+                onClick={() => setStaffNameModalOpen(true)}
+                title="Set your session Billed By name for Takeaway bills"
+              >
+                <UserCheck size={13} />
+                <span>
+                  {user.billingDisplayConfigured ? user.billingDisplayName : 'Set Billed By'}
+                </span>
+              </button>
+            ) : null}
+
+            {!isChef ? (
               <div className="admin-topbar__popover-anchor" ref={moreMenuWrapRef}>
                 <button
                   type="button"
@@ -667,6 +708,13 @@ export default function AdminLayout() {
           <Outlet />
         </main>
       </div>
+      {!isChef ? (
+        <StaffSessionNameModal
+          open={staffNameModalOpen}
+          onClose={() => setStaffNameModalOpen(false)}
+          allowDismiss
+        />
+      ) : null}
     </div>
   );
 }

@@ -31,6 +31,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
 import ProductFormModal from '../components/ProductFormModal';
 import { AvailabilityBadge, DietIndicator } from '../components/StatusBadges';
+import { formatProductCode } from '../utils/takeawayTax';
 import { useAdmin } from '../context/AdminContext';
 
 const AVAILABILITY_OPTIONS = [
@@ -331,10 +332,14 @@ export default function ProductManagementPage() {
       if (maxP !== null && Number.isFinite(maxP) && numericPrice > maxP) return false;
 
       if (q) {
+        const numericQuery = /^\d+$/.test(q) ? Number(q) : null;
+        const numCode = formatProductCode(p).toLowerCase();
         const hit =
           String(p.productName || '').toLowerCase().includes(q) ||
           String(p.description || '').toLowerCase().includes(q) ||
           String(p.productId || '').toLowerCase().includes(q) ||
+          numCode.includes(q) ||
+          (numericQuery !== null && Number(p.productNumber) === numericQuery) ||
           String(catName).toLowerCase().includes(q);
         if (!hit) return false;
       }
@@ -342,6 +347,10 @@ export default function ProductManagementPage() {
     });
 
     return [...list].sort((a, b) => {
+      if (sortBy === 'product_id_asc') {
+        const diff = Number(a.productNumber ?? 999999) - Number(b.productNumber ?? 999999);
+        return diff !== 0 ? diff : String(a.productName).localeCompare(String(b.productName));
+      }
       if (sortBy === 'display_order') {
         const diff = Number(a.displayOrder ?? 0) - Number(b.displayOrder ?? 0);
         return diff !== 0 ? diff : String(a.productName).localeCompare(String(b.productName));
@@ -756,6 +765,7 @@ export default function ProductManagementPage() {
             aria-label="Sort products"
           >
             <option value="updated_desc">Sort: Recently Updated</option>
+            <option value="product_id_asc">Sort: Product ID (001→999)</option>
             <option value="display_order">Sort: Display Order</option>
             <option value="name_asc">Sort: Name (A–Z)</option>
             <option value="name_desc">Sort: Name (Z–A)</option>
@@ -1037,10 +1047,13 @@ export default function ProductManagementPage() {
                                   ) : null}
                                 </div>
                               )}
-                              <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                                <code>{product.productId}</code>
-                                {product.isVisible === false ? ' • Hidden on public site' : ''}
-                              </div>
+                                <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <span className="badge badge-navy" style={{ fontSize: '0.66rem', padding: '0.1rem 0.45rem', fontFamily: 'monospace' }}>
+                                    ID {formatProductCode(product)}
+                                  </span>
+                                  <code>{product.productId}</code>
+                                  {product.isVisible === false ? ' • Hidden on public site' : ''}
+                                </div>
                             </div>
                           </div>
                         </td>
@@ -1219,8 +1232,11 @@ export default function ProductManagementPage() {
                           </button>
                         </div>
                       )}
-                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                        {product.categoryId?.name || '—'} • <strong>{formatCurrency(product.price)}</strong>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span className="badge badge-navy" style={{ fontSize: '0.66rem', padding: '0.1rem 0.4rem', fontFamily: 'monospace' }}>
+                          ID {formatProductCode(product)}
+                        </span>
+                        <span>{product.categoryId?.name || '—'} • <strong>{formatCurrency(product.price)}</strong></span>
                       </div>
                       <div style={{ marginTop: 5 }}>
                         <button

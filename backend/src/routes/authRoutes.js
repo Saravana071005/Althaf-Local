@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   changeOwnPassword,
+  createAdminBillingAccount,
   createChefAccount,
   createWaiterAccount,
   deleteChefAccount,
@@ -8,11 +9,14 @@ import {
   getCurrentUser,
   getSetupStatus,
   initializeOwnerSetup,
+  listAdminBillingAccounts,
   listChefAccounts,
   listWaiterAccounts,
   login,
   logout,
+  updateAdminBillingAccount,
   updateChefAccount,
+  updateSessionBillingDisplayName,
   updateWaiterAccount,
 } from '../controllers/authController.js';
 import { requireAdminOnly, requireAuth } from '../middleware/authMiddleware.js';
@@ -27,6 +31,12 @@ router.post('/login', login);
 router.post('/logout', logout);
 router.get('/me', requireAuth, getCurrentUser);
 router.patch('/password', requireAuth, changeOwnPassword);
+router.put('/billing-display-name', requireAuth, requireAdminOnly, updateSessionBillingDisplayName);
+
+// Strictly Admin-only Billing / Admin staff accounts
+router.get('/staff', requireAuth, requireAdminOnly, listAdminBillingAccounts);
+router.post('/staff', requireAuth, requireAdminOnly, createAdminBillingAccount);
+router.patch('/staff/:id', requireAuth, requireAdminOnly, updateAdminBillingAccount);
 
 // Strictly Admin-only Chef access management routes
 router.get('/chefs', requireAuth, requireAdminOnly, listChefAccounts);

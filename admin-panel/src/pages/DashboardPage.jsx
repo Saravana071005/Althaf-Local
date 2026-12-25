@@ -43,6 +43,7 @@ import {
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
 import { AvailabilityBadge } from '../components/StatusBadges';
+import TakeawayBillingPanel from '../components/TakeawayBillingPanel';
 import { useAdmin } from '../context/AdminContext';
 
 function formatDurationHMS(ms) {
@@ -672,12 +673,13 @@ export default function DashboardPage() {
   return (
     <div className="home-dashboard-wrap">
       <div className="home-split-grid">
-        {/* LEFT SECTION — 75% WIDTH: CLEAN TAKEAWAY WORKSPACE */}
+        {/* LEFT SECTION — 75% WIDTH: FUNCTIONAL TAKEAWAY BILLING COUNTER */}
         <section className="card home-takeaway-panel" aria-label="Takeaway Workspace">
-          <header className="home-takeaway-panel__header">
-            <h2 className="home-takeaway-panel__title">Takeaway</h2>
-          </header>
-          <div className="home-takeaway-panel__workspace" />
+          <TakeawayBillingPanel
+            onOpenStaffNameModal={() =>
+              window.dispatchEvent(new CustomEvent('altaf:open-staff-name-modal'))
+            }
+          />
         </section>
 
         {/* RIGHT SECTION — 25% WIDTH: LIVE ORDERS (TOP) + DASHBOARD SUMMARY (BELOW) */}

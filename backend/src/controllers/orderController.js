@@ -198,6 +198,46 @@ export function sanitizeOrderForResponse(doc) {
       copy.productOfferDiscountAmount + copy.couponDiscountAmount
   );
   copy.taxAmount = Number(copy.taxAmount ?? 0);
+  copy.billNumber = copy.billNumber || '';
+  copy.billSequence = copy.billSequence ?? null;
+  if (copy.taxBreakdown) {
+    copy.taxBreakdown = {
+      gstEnabled: Boolean(copy.taxBreakdown.gstEnabled),
+      gstMode: copy.taxBreakdown.gstMode || 'NONE',
+      gstRatePercent: Number(copy.taxBreakdown.gstRatePercent || 0),
+      cgstRatePercent: Number(copy.taxBreakdown.cgstRatePercent || 0),
+      cgstAmount: Number(copy.taxBreakdown.cgstAmount || 0),
+      sgstRatePercent: Number(copy.taxBreakdown.sgstRatePercent || 0),
+      sgstAmount: Number(copy.taxBreakdown.sgstAmount || 0),
+      igstRatePercent: Number(copy.taxBreakdown.igstRatePercent || 0),
+      igstAmount: Number(copy.taxBreakdown.igstAmount || 0),
+      totalTaxAmount: Number(copy.taxBreakdown.totalTaxAmount || 0),
+      gstin: copy.taxBreakdown.gstin || '',
+    };
+  }
+  if (copy.storeSnapshot) {
+    copy.storeSnapshot = {
+      restaurantName: copy.storeSnapshot.restaurantName || '',
+      phone: copy.storeSnapshot.phone || '',
+      address: copy.storeSnapshot.address || '',
+      gstin: copy.storeSnapshot.gstin || '',
+    };
+  }
+  if (copy.billedBy) {
+    copy.billedBy = {
+      userId: copy.billedBy.userId ? String(copy.billedBy.userId) : '',
+      adminId: copy.billedBy.adminId || '',
+      name: copy.billedBy.name || '',
+      role: copy.billedBy.role || '',
+    };
+  }
+  copy.paidByAdminId = copy.paidByAdminId || '';
+  copy.paidByName = copy.paidByName || '';
+  copy.printCount = Number(copy.printCount || 0);
+  copy.lastPrintedAt = copy.lastPrintedAt || null;
+  copy.lastPrinterName = copy.lastPrinterName || '';
+  copy.lastPrintStatus = copy.lastPrintStatus || '';
+  copy.lastPrintError = copy.lastPrintError || '';
   return copy;
 }
 

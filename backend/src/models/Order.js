@@ -23,6 +23,15 @@ const orderItemSnapshotSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    productNumber: {
+      type: Number,
+      default: null,
+    },
+    productNumberCode: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     productName: {
       type: String,
       required: true,
@@ -169,6 +178,16 @@ const orderSchema = new mongoose.Schema(
       required: true,
       unique: true,
       trim: true,
+    },
+    billNumber: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    billSequence: {
+      type: Number,
+      default: null,
+      min: 1,
     },
     orderType: {
       type: String,
@@ -328,6 +347,65 @@ const orderSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+    taxBreakdown: {
+      gstEnabled: { type: Boolean, default: false },
+      gstMode: { type: String, enum: ['NONE', 'CGST_SGST', 'IGST'], default: 'NONE' },
+      gstRatePercent: { type: Number, default: 0, min: 0 },
+      cgstRatePercent: { type: Number, default: 0, min: 0 },
+      cgstAmount: { type: Number, default: 0, min: 0 },
+      sgstRatePercent: { type: Number, default: 0, min: 0 },
+      sgstAmount: { type: Number, default: 0, min: 0 },
+      igstRatePercent: { type: Number, default: 0, min: 0 },
+      igstAmount: { type: Number, default: 0, min: 0 },
+      totalTaxAmount: { type: Number, default: 0, min: 0 },
+      gstin: { type: String, default: '', trim: true },
+    },
+    storeSnapshot: {
+      restaurantName: { type: String, default: '', trim: true },
+      phone: { type: String, default: '', trim: true },
+      address: { type: String, default: '', trim: true },
+      gstin: { type: String, default: '', trim: true },
+    },
+    billedBy: {
+      userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      adminId: { type: String, default: '', trim: true },
+      name: { type: String, default: '', trim: true },
+      role: { type: String, default: '', trim: true },
+    },
+    paidByAdminId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    paidByName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    printCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    lastPrintedAt: {
+      type: Date,
+      default: null,
+    },
+    lastPrinterName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    lastPrintStatus: {
+      type: String,
+      enum: ['', 'SUCCESS', 'FAILED'],
+      default: '',
+    },
+    lastPrintError: {
+      type: String,
+      default: '',
+      trim: true,
     },
     totalAmount: {
       type: Number,
@@ -518,5 +596,20 @@ orderSchema.index(
     partialFilterExpression: { clientRequestId: { $type: 'string' } },
   }
 );
+orderSchema.index(
+  { billNumber: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { billNumber: { $type: 'string', $gt: '' } },
+  }
+);
+orderSchema.index(
+  { billSequence: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { billSequence: { $type: 'number' } },
+  }
+);
+orderSchema.index({ orderType: 1, createdAt: -1 });
 
 export const Order = mongoose.models.Order || mongoose.model('Order', orderSchema);

@@ -16,6 +16,10 @@ import {
   ensureTableHasWaiterQr,
   migrateTableQrRecordsSafe,
 } from './tableQrService.js';
+import {
+  allocateNextProductNumber,
+  migrateExistingProductNumbers,
+} from './productNumberService.js';
 
 const INITIAL_CATEGORIES = [
   'Rice',
@@ -128,6 +132,11 @@ export async function seedInitialDatabase() {
     return;
   }
 
+  // Safely assign unique sequential numerical Product IDs to existing active products without altering sample-seed guard
+  await migrateExistingProductNumbers().catch((err) => {
+    console.error('[ProductMigration] Deferred migration warning:', err?.message || err);
+  });
+
   if (settingDoc?.disableSampleSeed === true) {
     console.log(
       `[Seed] Sample seeding SKIPPED: settings.disableSampleSeed=true (lastFreshResetAt=${settingDoc.lastFreshResetAt || 'configured'}).`
@@ -187,10 +196,13 @@ export async function seedInitialDatabase() {
       for (const item of SEED_PRODUCTS) {
         const catId = categoryMap.get(item.category);
         if (!catId) continue;
+        const numAlloc = await allocateNextProductNumber(session);
         const [prodDoc] = await Product.create(
           [
             {
               productId: item.productId,
+              productNumber: numAlloc.productNumber,
+              productNumberCode: numAlloc.productNumberCode,
               productName: item.productName,
               description: item.description,
               categoryId: catId,

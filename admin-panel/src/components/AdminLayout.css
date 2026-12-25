@@ -1638,3 +1638,335 @@
   gap: 0.75rem;
   flex-wrap: wrap;
 }
+
+/* ================================
+   TAKEAWAY POS BILLING WORKSPACE
+================================ */
+.takeaway-pos-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.takeaway-pos-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.takeaway-pos-header__left {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.takeaway-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--brand-navy);
+  cursor: pointer;
+}
+
+.takeaway-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.takeaway-pos-workspace {
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.takeaway-pos-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  height: 100%;
+}
+
+@media (min-width: 820px) {
+  .takeaway-pos-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.38fr) minmax(300px, 1fr);
+    gap: 0.9rem;
+    align-items: start;
+  }
+}
+
+.takeaway-catalog-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.takeaway-search-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.takeaway-cat-pills {
+  display: flex;
+  gap: 0.35rem;
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+}
+
+.takeaway-product-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.6rem;
+  max-height: calc(100vh - 255px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.takeaway-product-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.6rem;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.takeaway-product-card:hover {
+  border-color: var(--brand-navy);
+  box-shadow: 0 4px 12px rgba(23, 41, 71, 0.08);
+}
+
+.takeaway-product-card--selected {
+  border-color: var(--brand-navy);
+  background: #f8fafc;
+  box-shadow: inset 0 0 0 1px var(--brand-navy);
+}
+
+.takeaway-product-card--unavail {
+  opacity: 0.58;
+  background: #f8fafc;
+}
+
+.takeaway-product-card__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.takeaway-id-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #ffffff;
+  background: var(--brand-navy);
+  padding: 0.1rem 0.42rem;
+  border-radius: 5px;
+}
+
+.takeaway-product-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  cursor: pointer;
+}
+
+.takeaway-product-card__img {
+  width: 100%;
+  height: 76px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #f1f5f9;
+}
+
+.takeaway-product-card__title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--brand-navy);
+  line-height: 1.25;
+}
+
+.takeaway-product-card__meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.takeaway-product-card__meta strong {
+  color: var(--brand-navy);
+  font-size: 0.88rem;
+}
+
+.takeaway-qty-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+
+.takeaway-qty-val {
+  font-weight: 800;
+  font-size: 0.86rem;
+  color: var(--brand-navy);
+}
+
+.takeaway-qty-btn {
+  padding: 0.22rem 0.45rem !important;
+  min-width: 28px;
+}
+
+.takeaway-cart-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: #f8fafc;
+}
+
+.takeaway-last-bill-banner {
+  padding: 0.6rem 0.7rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+}
+
+.takeaway-last-bill-banner--ok {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+}
+
+.takeaway-last-bill-banner--err {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.takeaway-customer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.takeaway-customer-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+
+.takeaway-cart-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 250px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.takeaway-cart-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.48rem 0.55rem;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+}
+
+.takeaway-cart-row__info {
+  min-width: 0;
+  flex: 1;
+}
+
+.takeaway-cart-row__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.takeaway-qty-input {
+  width: 44px;
+  padding: 0.2rem 0.3rem;
+  text-align: center;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.takeaway-totals-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--border-default);
+}
+
+.takeaway-totals-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.takeaway-totals-grand {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--brand-navy);
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-default);
+  margin: 0.15rem 0;
+}
+
+.takeaway-pay-methods {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.takeaway-checkout-actions {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.takeaway-empty-box {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 1.25rem;
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 0.83rem;
+  background: #ffffff;
+}
+
+.takeaway-bills-tab,
+.takeaway-printer-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}

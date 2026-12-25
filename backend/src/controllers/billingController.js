@@ -96,6 +96,8 @@ export const markOrderPaymentPaid = asyncHandler(async (req, res) => {
       const now = new Date();
       orderDoc.paymentStatus = PAYMENT_STATUS.PAID;
       orderDoc.paidAt = orderDoc.paidAt || now;
+      orderDoc.paidByAdminId = req.user?.adminId || 'ADMIN';
+      orderDoc.paidByName = req.user?.billingDisplayName || req.user?.name || req.user?.adminId || 'Admin';
 
       const activeItems = (orderDoc.items || []).filter(
         (it) => deriveOrderItemStatus(it, currentStatus) !== ITEM_STATUS.CANCELLED

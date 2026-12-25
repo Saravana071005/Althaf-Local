@@ -11,15 +11,17 @@ import { emitRealtimeEvent } from '../services/socketService.js';
 import { asyncHandler, sendError, sendSuccess } from '../utils/apiResponse.js';
 import { resolveValidTimezone } from '../utils/businessDate.js';
 import { isLocalOrPrivateUrl, isValidPublicHttpUrl } from '../utils/publicUrl.js';
+import { GST_MODES, normalizeTaxSettings } from '../utils/tax.js';
 
 function formatSettings(doc) {
+  const tax = normalizeTaxSettings(doc);
   return {
     _id: String(doc._id),
     key: doc.key || 'restaurant',
-    restaurantName: doc.restaurantName || 'ALTHAF FOOD COURT',
-    tagline: doc.tagline || 'Freshly Cooked • Dine-In & Takeaway',
-    address: doc.address || 'Main Food Court Street',
-    phone: doc.phone || '+91 98765 43210',
+    restaurantName: String(doc.restaurantName ?? '').trim(),
+    tagline: doc.tagline ?? 'Freshly Cooked • Dine-In & Takeaway',
+    address: String(doc.address ?? '').trim(),
+    phone: String(doc.phone ?? '').trim(),
     openingHours: doc.openingHours || '11:30 AM – 11:30 PM',
     serviceRadiusKm: Number(doc.serviceRadiusKm || 5),
     upiId: doc.upiId || '',
@@ -31,6 +33,13 @@ function formatSettings(doc) {
     waiterAppUrl: doc.waiterAppUrl || '',
     timezone: resolveValidTimezone(doc.timezone),
     servingDelayThresholdMinutes: Number(doc.servingDelayThresholdMinutes || 8),
+    gstEnabled: tax.gstEnabled,
+    gstMode: tax.gstMode,
+    gstRatePercent: tax.gstRatePercent,
+    cgstRatePercent: tax.cgstRatePercent,
+    sgstRatePercent: tax.sgstRatePercent,
+    igstRatePercent: tax.igstRatePercent,
+    gstin: tax.gstin,
     tableReleasePasswordUpdatedAt: doc.tableReleasePasswordUpdatedAt || null,
     tableReleasePasswordUpdatedBy: doc.tableReleasePasswordUpdatedBy || '',
     createdAt: doc.createdAt,
@@ -139,6 +148,68 @@ export const updateSettings = asyncHandler(async (req, res) => {
       );
     }
     current.servingDelayThresholdMinutes = Math.round(mins);
+  }
+
+  const taxFieldsPresent = [
+    'gstEnabled',
+    'gstMode',
+    'gstRatePercent',
+    'cgstRatePercent',
+    'sgstRatePercent',
+    'igstRatePercent',
+    'gstin',
+  ].some((k) => req.body?.[k] !== undefined);
+
+  if (taxFieldsPresent) {
+    const nextEnabled =
+      req.body?.gstEnabled !== undefined
+        ? req.body.gstEnabled === true || req.body.gstEnabled === 'true'
+        : current.gstEnabled;
+    const rawMode =
+      req.body?.gstMode !== undefined
+        ? String(req.body.gstMode || 'NONE').toUpperCase()
+        : current.gstMode || (nextEnabled ? GST_MODES.CGST_SGST : GST_MODES.NONE);
+    if (!Object.values(GST_MODES).includes(rawMode)) {
+      return sendError(res, 'Invalid gstMode. Use NONE, CGST_SGST, or IGST.', 400);
+    }
+
+    const parseRate = (val, fallback = 0) => {
+      if (val === undefined || val === '') return fallback;
+      const n = Number(val);
+      if (!Number.isFinite(n) || n < 0 || n > 100) {
+        throw Object.assign(new Error('Tax rate percentages must be between 0 and 100.'), {
+          statusCode: 400,
+        });
+      }
+      return n;
+    };
+
+    const nextGstRate = parseRate(req.body?.gstRatePercent, current.gstRatePercent || 0);
+    const nextCgst = parseRate(req.body?.cgstRatePercent, current.cgstRatePercent || 0);
+    const nextSgst = parseRate(req.body?.sgstRatePercent, current.sgstRatePercent || 0);
+    const nextIgst = parseRate(req.body?.igstRatePercent, current.igstRatePercent || 0);
+    const nextGstin =
+      req.body?.gstin !== undefined
+        ? String(req.body.gstin || '').trim().toUpperCase().slice(0, 20)
+        : current.gstin || '';
+
+    const normalizedTax = normalizeTaxSettings({
+      gstEnabled: nextEnabled,
+      gstMode: nextEnabled && rawMode === GST_MODES.NONE ? GST_MODES.CGST_SGST : rawMode,
+      gstRatePercent: nextGstRate,
+      cgstRatePercent: nextCgst,
+      sgstRatePercent: nextSgst,
+      igstRatePercent: nextIgst,
+      gstin: nextGstin,
+    });
+
+    current.gstEnabled = normalizedTax.gstEnabled;
+    current.gstMode = normalizedTax.gstMode;
+    current.gstRatePercent = normalizedTax.gstRatePercent;
+    current.cgstRatePercent = normalizedTax.cgstRatePercent;
+    current.sgstRatePercent = normalizedTax.sgstRatePercent;
+    current.igstRatePercent = normalizedTax.igstRatePercent;
+    current.gstin = normalizedTax.gstin;
   }
 
   if (req.body?.clearUpiQr === 'true' || req.body?.clearUpiQr === true) {

@@ -58,7 +58,7 @@ export async function getCachedRestaurantSettings() {
   const doc = await measureDbCall(() =>
     Setting.findOne({ key: 'restaurant' })
       .select(
-        '_id key restaurantName tagline address phone openingHours serviceRadiusKm upiId upiMerchantName upiQrImageUrl upiQrPublicId orderingAppUrl availabilityAppUrl waiterAppUrl timezone servingDelayThresholdMinutes disableSampleSeed lastFreshResetAt tableReleasePasswordUpdatedAt tableReleasePasswordUpdatedBy createdAt updatedAt'
+        '_id key restaurantName tagline address phone openingHours serviceRadiusKm upiId upiMerchantName upiQrImageUrl upiQrPublicId orderingAppUrl availabilityAppUrl waiterAppUrl timezone servingDelayThresholdMinutes gstEnabled gstMode gstRatePercent cgstRatePercent sgstRatePercent igstRatePercent gstin disableSampleSeed lastFreshResetAt tableReleasePasswordUpdatedAt tableReleasePasswordUpdatedBy createdAt updatedAt'
       )
       .lean()
   );
@@ -80,6 +80,13 @@ export async function getCachedRestaurantSettings() {
       waiterAppUrl: '',
       timezone: 'Asia/Kolkata',
       servingDelayThresholdMinutes: 8,
+      gstEnabled: false,
+      gstMode: 'NONE',
+      gstRatePercent: 0,
+      cgstRatePercent: 0,
+      sgstRatePercent: 0,
+      igstRatePercent: 0,
+      gstin: '',
       disableSampleSeed: false,
       lastFreshResetAt: null,
     };
@@ -121,7 +128,7 @@ export async function getCachedWaiterMenu() {
         .lean(),
       Product.find({ waiterVisible: { $ne: false }, isDeleted: { $ne: true } })
         .select(
-          '_id productId productName description categoryId price availability offer isVisible waiterVisible isVeg imageUrl displayOrder'
+          '_id productId productNumber productNumberCode productName description categoryId price availability offer isVisible waiterVisible isVeg imageUrl displayOrder'
         )
         .populate('categoryId', 'name slug sortOrder')
         .sort({ displayOrder: 1, productName: 1 })
@@ -139,6 +146,8 @@ export async function getCachedWaiterMenu() {
     return {
       _id: String(p._id),
       productId: p.productId,
+      productNumber: p.productNumber ?? null,
+      productNumberCode: p.productNumberCode || '',
       productName: p.productName,
       description: p.description || '',
       categoryId: p.categoryId

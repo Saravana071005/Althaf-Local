@@ -17,6 +17,7 @@ import availabilityRoutes from './routes/availabilityRoutes.js';
 import orderRoutes from './routes/orderRoutes.js';
 import tableRoutes from './routes/tableRoutes.js';
 import billingRoutes from './routes/billingRoutes.js';
+import takeawayRoutes from './routes/takeawayRoutes.js';
 import customerRoutes from './routes/customerRoutes.js';
 import couponRoutes from './routes/couponRoutes.js';
 import settingsRoutes from './routes/settingsRoutes.js';
@@ -80,6 +81,7 @@ export function createExpressApp() {
   app.use('/api/waiter', waiterRoutes);
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/billing', billingRoutes);
+  app.use('/api/takeaway-bills', takeawayRoutes);
   app.use('/api/customers', customerRoutes);
   app.use('/api/coupons', couponRoutes);
   app.use('/api/settings', settingsRoutes);

@@ -153,6 +153,24 @@ export function AdminProvider({ children }) {
     totalUsage: 0,
     totalDiscountGiven: 0,
   });
+  const [takeawayBills, setTakeawayBills] = useState([]);
+  const [adminStaffAccounts, setAdminStaffAccounts] = useState([]);
+  const [systemPrinters, setSystemPrinters] = useState([]);
+  const [printerServiceWarning, setPrinterServiceWarning] = useState('');
+  const [printerConfig, setPrinterConfigState] = useState(() => {
+    try {
+      const raw = localStorage.getItem('altaf_takeaway_printer_config');
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      printerName: '',
+      paperWidthMm: 80,
+      silentPrint: true,
+      autoPrintOnBill: true,
+    };
+  });
   const [notifications, setNotifications] = useState([]);
   const [toasts, setToasts] = useState([]);
   const ordersPollInFlightRef = useRef(false);
@@ -248,9 +266,11 @@ export function AdminProvider({ children }) {
           apiRequest('/api/coupons').catch(() => null),
           apiRequest('/api/auth/chefs').catch(() => null),
           apiRequest('/api/auth/waiters').catch(() => null),
-        ]).then(([custData, coupData, chefsList, waitersList]) => {
+          apiRequest('/api/takeaway-bills?limit=50').catch(() => null),
+        ]).then(([custData, coupData, chefsList, waitersList, takeawayData]) => {
           if (Array.isArray(chefsList)) setChefAccounts(chefsList);
           if (Array.isArray(waitersList)) setWaiterAccounts(waitersList);
+          if (Array.isArray(takeawayData?.bills)) setTakeawayBills(takeawayData.bills);
           if (custData) {
             setCustomers(custData.customers || []);
             setCustomerSummary(
@@ -525,6 +545,9 @@ export function AdminProvider({ children }) {
           _realtimeReceivedAt: Date.now(),
         };
         setOrders((prev) => upsertSingleOrder(prev, stampedOrder));
+        if (stampedOrder.orderType === 'TAKEAWAY') {
+          setTakeawayBills((prev) => upsertSingleOrder(prev, stampedOrder));
+        }
         reloadTables();
         const oid = String(payload.order._id || payload.order.orderCode || '');
         if (oid && !toastedOrderIds.has(oid)) {
@@ -547,6 +570,9 @@ export function AdminProvider({ children }) {
           _realtimeReceivedAt: Date.now(),
         };
         setOrders((prev) => upsertSingleOrder(prev, stampedOrder));
+        if (stampedOrder.orderType === 'TAKEAWAY') {
+          setTakeawayBills((prev) => upsertSingleOrder(prev, stampedOrder));
+        }
         reloadTables();
       } else {
         reloadOrdersAndTables();
@@ -685,6 +711,14 @@ export function AdminProvider({ children }) {
       reloadTables();
     };
 
+    const handleTakeawayBillSocket = (payload) => {
+      if (!mounted) return;
+      const incoming = normalizeIncomingOrder(payload?.bill || payload?.order);
+      if (!incoming?._id) return;
+      setTakeawayBills((prev) => upsertSingleOrder(prev, incoming));
+      setOrders((prev) => upsertSingleOrder(prev, incoming));
+    };
+
     socket.on('connect', handleSocketConnect);
     socket.on('disconnect', handleSocketDisconnect);
     socket.on('connect_error', handleSocketDisconnect);
@@ -695,6 +729,8 @@ export function AdminProvider({ children }) {
     socket.on('order:created', handleOrderCreated);
     socket.on('order_updated', handleOrderUpdated);
     socket.on('order:updated', handleOrderUpdated);
+    socket.on('takeaway:bill:created', handleTakeawayBillSocket);
+    socket.on('takeaway:bill:updated', handleTakeawayBillSocket);
     socket.on('admin:item:ready', handleAdminItemReady);
     socket.on('notification:created', handleNotificationCreated);
     socket.on('notification:updated', handleNotificationUpdated);
@@ -742,6 +778,8 @@ export function AdminProvider({ children }) {
       socket.off('order:created', handleOrderCreated);
       socket.off('order_updated', handleOrderUpdated);
       socket.off('order:updated', handleOrderUpdated);
+      socket.off('takeaway:bill:created', handleTakeawayBillSocket);
+      socket.off('takeaway:bill:updated', handleTakeawayBillSocket);
       socket.off('admin:item:ready', handleAdminItemReady);
       socket.off('notification:created', handleNotificationCreated);
       socket.off('notification:updated', handleNotificationUpdated);
@@ -804,6 +842,9 @@ export function AdminProvider({ children }) {
     setOrders([]);
     setTables([]);
     setChefAccounts([]);
+    setWaiterAccounts([]);
+    setAdminStaffAccounts([]);
+    setTakeawayBills([]);
     setCustomers([]);
     setCustomerSummary({
       totalCustomers: 0,
@@ -1376,6 +1417,238 @@ export function AdminProvider({ children }) {
     [showToast]
   );
 
+  // Authenticated Billing Staff session display name & staff management
+  const configureBillingDisplayName = useCallback(
+    async (displayName) => {
+      const cleaned = String(displayName || '').trim();
+      const data = await apiRequest('/api/auth/billing-display-name', {
+        method: 'PUT',
+        body: JSON.stringify({ displayName: cleaned }),
+      });
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              billingDisplayName: data.billingDisplayName,
+              billingDisplayConfigured: Boolean(data.billingDisplayConfigured),
+              sessionId: data.sessionId || prev.sessionId,
+            }
+          : prev
+      );
+      showToast(`Billing staff name set to "${data.billingDisplayName}" for this session.`, 'success');
+      return data;
+    },
+    [showToast]
+  );
+
+  const loadAdminStaffAccounts = useCallback(async () => {
+    const list = await apiRequest('/api/auth/staff');
+    const normalized = Array.isArray(list) ? list : [];
+    setAdminStaffAccounts(normalized);
+    return normalized;
+  }, []);
+
+  const createAdminStaffAccount = useCallback(
+    async (payload) => {
+      const created = await apiRequest('/api/auth/staff', {
+        method: 'POST',
+        body: JSON.stringify({
+          adminId: String(payload?.adminId || '').trim(),
+          name: String(payload?.name || '').trim(),
+          password: String(payload?.password || ''),
+        }),
+      });
+      await loadAdminStaffAccounts().catch(() => {
+        setAdminStaffAccounts((prev) => [created, ...prev]);
+      });
+      showToast(`Billing staff "${created.adminId}" created.`, 'success');
+      return created;
+    },
+    [loadAdminStaffAccounts, showToast]
+  );
+
+  const updateAdminStaffAccount = useCallback(
+    async (id, payload) => {
+      const updated = await apiRequest(`/api/auth/staff/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      await loadAdminStaffAccounts().catch(() => {
+        setAdminStaffAccounts((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      });
+      showToast(`Staff account "${updated.adminId}" updated.`, 'success');
+      return updated;
+    },
+    [loadAdminStaffAccounts, showToast]
+  );
+
+  // Takeaway Billing & Sequential Receipt Management
+  const fetchTakeawayBills = useCallback(
+    async ({ page = 1, limit = 50, search = '', paymentStatus = 'ALL' } = {}) => {
+      const params = new URLSearchParams();
+      if (page) params.set('page', String(page));
+      if (limit) params.set('limit', String(limit));
+      if (search && search.trim()) params.set('search', search.trim());
+      if (paymentStatus && paymentStatus !== 'ALL') params.set('paymentStatus', paymentStatus);
+      const data = await apiRequest(`/api/takeaway-bills?${params.toString()}`);
+      if (Array.isArray(data?.bills) && page === 1 && !search && paymentStatus === 'ALL') {
+        setTakeawayBills(data.bills);
+      }
+      return data;
+    },
+    []
+  );
+
+  const createTakeawayBill = useCallback(
+    async (payload) => {
+      const data = await apiRequest('/api/takeaway-bills', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const bill = data?.bill ? normalizeIncomingOrder(data.bill) : null;
+      if (bill) {
+        orderMutationEpochRef.current += 1;
+        setTakeawayBills((prev) => upsertSingleOrder(prev, bill));
+        setOrders((prev) => upsertSingleOrder(prev, bill));
+        showToast(
+          data.deduplicated
+            ? `Loaded existing Takeaway bill ${bill.billNumber || bill.orderCode}.`
+            : `Takeaway bill ${bill.billNumber || bill.orderCode} created.`,
+          'success'
+        );
+      }
+      return { bill, deduplicated: Boolean(data?.deduplicated) };
+    },
+    [showToast]
+  );
+
+  const markTakeawayBillPaid = useCallback(
+    async (billId, { paymentMethod } = {}) => {
+      const data = await apiRequest(`/api/takeaway-bills/${encodeURIComponent(billId)}/pay`, {
+        method: 'PATCH',
+        body: JSON.stringify(paymentMethod ? { paymentMethod } : {}),
+      });
+      const bill = data?.bill ? normalizeIncomingOrder(data.bill) : null;
+      if (bill) {
+        orderMutationEpochRef.current += 1;
+        setTakeawayBills((prev) => upsertSingleOrder(prev, bill));
+        setOrders((prev) => upsertSingleOrder(prev, bill));
+        showToast(`Payment confirmed for ${bill.billNumber || bill.orderCode}.`, 'success');
+      }
+      return bill;
+    },
+    [showToast]
+  );
+
+  const logTakeawayPrintResult = useCallback(
+    async (billId, { status, printerName = '', errorMessage = '' }) => {
+      const data = await apiRequest(`/api/takeaway-bills/${encodeURIComponent(billId)}/print-log`, {
+        method: 'POST',
+        body: JSON.stringify({ status, printerName, errorMessage }),
+      });
+      const bill = data?.bill ? normalizeIncomingOrder(data.bill) : null;
+      if (bill) {
+        setTakeawayBills((prev) => upsertSingleOrder(prev, bill));
+        setOrders((prev) => upsertSingleOrder(prev, bill));
+      }
+      return bill;
+    },
+    []
+  );
+
+  // Electron Thermal Printer Management (with Web fallback)
+  const loadPrinterSetup = useCallback(async () => {
+    const bridge = typeof window !== 'undefined' ? window.__ALTAF_DESKTOP__ : null;
+    if (!bridge || typeof bridge.getPrinters !== 'function') {
+      return { ok: false, isDesktop: false, printers: [], config: printerConfig };
+    }
+    const res = await bridge.getPrinters();
+    if (res?.printerServiceUnavailable) {
+      setPrinterServiceWarning(
+        res.error || 'Thermal printer service unavailable; Takeaway billing remains active.'
+      );
+    } else if (res?.ok) {
+      setPrinterServiceWarning('');
+    }
+    if (Array.isArray(res?.printers)) {
+      setSystemPrinters(res.printers);
+    }
+    if (res?.config) {
+      setPrinterConfigState(res.config);
+      try {
+        localStorage.setItem('altaf_takeaway_printer_config', JSON.stringify(res.config));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return { ...res, isDesktop: true };
+  }, [printerConfig]);
+
+  const savePrinterConfig = useCallback(
+    async (nextCfg) => {
+      const bridge = typeof window !== 'undefined' ? window.__ALTAF_DESKTOP__ : null;
+      const merged = {
+        printerName: String(nextCfg?.printerName || '').trim(),
+        paperWidthMm: Number(nextCfg?.paperWidthMm) === 58 ? 58 : 80,
+        silentPrint: nextCfg?.silentPrint !== undefined ? Boolean(nextCfg.silentPrint) : true,
+        autoPrintOnBill:
+          nextCfg?.autoPrintOnBill !== undefined ? Boolean(nextCfg.autoPrintOnBill) : true,
+      };
+      if (bridge && typeof bridge.setPrinterConfig === 'function') {
+        const saved = await bridge.setPrinterConfig(merged);
+        setPrinterConfigState(saved);
+        try {
+          localStorage.setItem('altaf_takeaway_printer_config', JSON.stringify(saved));
+        } catch {
+          // ignore
+        }
+        showToast('Thermal printer preferences saved.', 'success');
+        return saved;
+      }
+      setPrinterConfigState(merged);
+      try {
+        localStorage.setItem('altaf_takeaway_printer_config', JSON.stringify(merged));
+      } catch {
+        // ignore
+      }
+      showToast('Receipt paper size preference saved.', 'success');
+      return merged;
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.__ALTAF_DESKTOP__ : null;
+    if (!user || normalizeUserRole(user.role) === 'CHEF') return;
+    if (bridge && typeof bridge.getPrinters === 'function') {
+      bridge
+        .getPrinters()
+        .then((res) => {
+          if (res?.printerServiceUnavailable) {
+            setPrinterServiceWarning(
+              res.error || 'Thermal printer service unavailable; Takeaway billing remains active.'
+            );
+          } else if (res?.ok) {
+            setPrinterServiceWarning('');
+          }
+          if (Array.isArray(res?.printers)) {
+            setSystemPrinters(res.printers);
+          }
+          if (res?.config) {
+            setPrinterConfigState(res.config);
+          }
+        })
+        .catch(() => {});
+    } else if (bridge && typeof bridge.getPrinterConfig === 'function') {
+      bridge
+        .getPrinterConfig()
+        .then((cfg) => {
+          if (cfg) setPrinterConfigState(cfg);
+        })
+        .catch(() => {});
+    }
+  }, [user]);
+
   const closeTableSession = useCallback(
     async (tableNumber, { collectPayment = false, paymentMethod = 'CASH' } = {}) => {
       const data = await apiRequest(`/api/tables/${tableNumber}/close-session`, {
@@ -1589,6 +1862,11 @@ export function AdminProvider({ children }) {
       health,
       chefAccounts,
       waiterAccounts,
+      adminStaffAccounts,
+      takeawayBills,
+      systemPrinters,
+      printerServiceWarning,
+      printerConfig,
       tableMonitoring,
       customers,
       customerSummary,
@@ -1656,6 +1934,16 @@ export function AdminProvider({ children }) {
       moveTableSeat,
       payTableBillGroup,
       changeOwnPassword,
+      configureBillingDisplayName,
+      loadAdminStaffAccounts,
+      createAdminStaffAccount,
+      updateAdminStaffAccount,
+      fetchTakeawayBills,
+      createTakeawayBill,
+      markTakeawayBillPaid,
+      logTakeawayPrintResult,
+      loadPrinterSetup,
+      savePrinterConfig,
       currentApiUrl,
       switchBackendUrl,
       testBackendUrl,
@@ -1679,6 +1967,11 @@ export function AdminProvider({ children }) {
       health,
       chefAccounts,
       waiterAccounts,
+      adminStaffAccounts,
+      takeawayBills,
+      systemPrinters,
+      printerServiceWarning,
+      printerConfig,
       customers,
       customerSummary,
       customerPagination,
@@ -1745,6 +2038,16 @@ export function AdminProvider({ children }) {
       moveTableSeat,
       payTableBillGroup,
       changeOwnPassword,
+      configureBillingDisplayName,
+      loadAdminStaffAccounts,
+      createAdminStaffAccount,
+      updateAdminStaffAccount,
+      fetchTakeawayBills,
+      createTakeawayBill,
+      markTakeawayBillPaid,
+      logTakeawayPrintResult,
+      loadPrinterSetup,
+      savePrinterConfig,
     ]
   );
 

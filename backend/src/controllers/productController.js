@@ -2,6 +2,11 @@ import mongoose from 'mongoose';
 import { cacheGetJson, cacheInvalidate, cacheSetJson } from '../config/redis.js';
 import { measureDbCall } from '../middleware/perfMiddleware.js';
 import { invalidateCatalogCaches } from '../services/catalogCacheService.js';
+import {
+  allocateNextProductNumber,
+  formatProductNumberCode,
+  migrateExistingProductNumbers,
+} from '../services/productNumberService.js';
 import { AVAILABILITY, AVAILABILITY_LIST } from '../constants/availability.js';
 import { withMongoTransaction } from '../config/db.js';
 import { AvailabilityHistory } from '../models/AvailabilityHistory.js';
@@ -29,6 +34,11 @@ function serializeProduct(doc, now = new Date()) {
   }
   plain.isVisible = plain.isVisible !== false;
   plain.waiterVisible = plain.waiterVisible !== false;
+  const numVal = Number(plain.productNumber);
+  plain.productNumber = Number.isInteger(numVal) && numVal >= 1 ? numVal : null;
+  plain.productNumberCode =
+    plain.productNumberCode ||
+    (plain.productNumber ? formatProductNumberCode(plain.productNumber) : '');
   return enrichProductWithOffer(plain, now);
 }
 
@@ -69,11 +79,18 @@ export const listProducts = asyncHandler(async (req, res) => {
     filter.availability = availability;
   }
   if (search && String(search).trim()) {
-    const regex = new RegExp(
-      String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-      'i'
-    );
-    filter.$or = [{ productName: regex }, { description: regex }, { productId: regex }];
+    const trimmedSearch = String(search).trim();
+    const regex = new RegExp(trimmedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const searchOr = [
+      { productName: regex },
+      { description: regex },
+      { productId: regex },
+      { productNumberCode: regex },
+    ];
+    if (/^\d{1,6}$/.test(trimmedSearch)) {
+      searchOr.push({ productNumber: Number(trimmedSearch) });
+    }
+    filter.$or = searchOr;
   }
 
   let sortObj = { displayOrder: 1, createdAt: -1, _id: -1 };
@@ -118,7 +135,7 @@ export const listProducts = asyncHandler(async (req, res) => {
 
   if (canUseCache) {
     const cached = await cacheGetJson(cacheKey);
-    if (cached) {
+    if (cached && !cached.some((p) => !p.productNumberCode)) {
       const now = new Date();
       return sendSuccess(
         res,
@@ -127,12 +144,23 @@ export const listProducts = asyncHandler(async (req, res) => {
     }
   }
 
-  const docs = await measureDbCall(() =>
+  let docs = await measureDbCall(() =>
     Product.find(filter)
       .populate('categoryId', 'name slug sortOrder')
       .sort(sortObj)
       .lean()
   );
+
+  // Lazy safe migration guard if any active product still lacks a numerical Product ID
+  if (docs.some((d) => !d.productNumber || !d.productNumberCode)) {
+    await migrateExistingProductNumbers();
+    docs = await measureDbCall(() =>
+      Product.find(filter)
+        .populate('categoryId', 'name slug sortOrder')
+        .sort(sortObj)
+        .lean()
+    );
+  }
 
   const now = new Date();
   const serialized = docs.map((d) => serializeProduct(d, now));
@@ -206,13 +234,17 @@ export const createProduct = asyncHandler(async (req, res) => {
     cloudinaryPublicId = uploaded.cloudinaryPublicId || '';
   }
 
-  const [cat, productId] = await Promise.all([
-    measureDbCall(() => Category.findById(categoryId).select('_id name slug sortOrder').lean()),
-    measureDbCall(() => generateNextProductCode()),
-  ]);
+  const cat = await measureDbCall(() =>
+    Category.findById(categoryId).select('_id name slug sortOrder').lean()
+  );
   if (!cat) {
     return sendError(res, 'Selected category does not exist.', 404);
   }
+
+  const [productId, numAlloc] = await Promise.all([
+    measureDbCall(() => generateNextProductCode()),
+    measureDbCall(() => allocateNextProductNumber()),
+  ]);
 
   const cleanAvail = AVAILABILITY_LIST.includes(availability) ? availability : 'AVAILABLE';
   const visibleFlag =
@@ -224,6 +256,8 @@ export const createProduct = asyncHandler(async (req, res) => {
   const inserted = await measureDbCall(() =>
     Product.create({
       productId,
+      productNumber: numAlloc.productNumber,
+      productNumberCode: numAlloc.productNumberCode,
       productName: String(productName).trim(),
       description: String(description).trim(),
       categoryId: cat._id,

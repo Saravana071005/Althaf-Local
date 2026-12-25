@@ -37,6 +37,16 @@ const productSchema = new mongoose.Schema(
       unique: true,
       trim: true,
     },
+    productNumber: {
+      type: Number,
+      default: null,
+      min: 1,
+    },
+    productNumberCode: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     productName: {
       type: String,
       required: true,
@@ -127,5 +137,13 @@ productSchema.index({ isDeleted: 1, isVisible: 1, displayOrder: 1, createdAt: -1
 productSchema.index({ isDeleted: 1, waiterVisible: 1, displayOrder: 1, productName: 1 });
 productSchema.index({ createdAt: -1 });
 productSchema.index({ productName: 'text', description: 'text' });
+productSchema.index(
+  { productNumber: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { productNumber: { $type: 'number' } },
+  }
+);
+productSchema.index({ productNumberCode: 1 });
 
 export const Product = mongoose.models.Product || mongoose.model('Product', productSchema);

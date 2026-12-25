@@ -3,11 +3,40 @@ import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { cacheGetJson, cacheSetJson } from '../config/redis.js';
 import { measureDbCall } from './perfMiddleware.js';
+import { StaffSession } from '../models/StaffSession.js';
 import { User } from '../models/User.js';
 import { sendError } from '../utils/apiResponse.js';
 import { normalizeUserRole } from '../utils/userRoles.js';
 
 const USER_AUTH_CACHE_TTL_SEC = 180;
+
+export async function resolveBillingSession(sessionKey) {
+  const cleanSid = String(sessionKey || '').trim();
+  if (!cleanSid) return null;
+
+  const cacheKey = `user:billing-session:${cleanSid}`;
+  let cached = await cacheGetJson(cacheKey);
+  if (cached !== null && cached !== undefined) {
+    return cached;
+  }
+
+  const doc = await measureDbCall(() =>
+    StaffSession.findOne({ sessionKey: cleanSid })
+      .select('sessionKey user adminId displayName isConfigured')
+      .lean()
+  );
+  const val = doc
+    ? {
+        sessionKey: doc.sessionKey,
+        userId: String(doc.user),
+        displayName: String(doc.displayName || '').trim(),
+        isConfigured: Boolean(doc.isConfigured && doc.displayName),
+      }
+    : { sessionKey: cleanSid, isConfigured: false, displayName: '' };
+
+  await cacheSetJson(cacheKey, val, USER_AUTH_CACHE_TTL_SEC, { l1TtlMs: 15000 });
+  return val;
+}
 
 export async function resolveAuthenticatedUser(userId) {
   const cleanId = String(userId || '').trim();
@@ -55,6 +84,13 @@ export async function requireAuth(req, res, next) {
       return sendError(res, 'This account has been deactivated by the owner.', 403);
     }
 
+    const sessionKey = String(decoded?.sid || `fallback-${cachedUser._id}`).trim();
+    const billingSession = await resolveBillingSession(sessionKey);
+    const validSessionForUser =
+      billingSession && (!billingSession.userId || billingSession.userId === String(cachedUser._id))
+        ? billingSession
+        : null;
+
     const normalizedRole = normalizeUserRole(cachedUser.role);
     req.user = {
       id: String(cachedUser._id),
@@ -63,6 +99,14 @@ export async function requireAuth(req, res, next) {
       name: cachedUser.name,
       role: normalizedRole,
       isActive: cachedUser.isActive !== false,
+      sessionId: sessionKey,
+      billingDisplayName:
+        validSessionForUser?.isConfigured && validSessionForUser.displayName
+          ? validSessionForUser.displayName
+          : cachedUser.name || cachedUser.adminId,
+      billingDisplayConfigured: Boolean(
+        validSessionForUser?.isConfigured && validSessionForUser.displayName
+      ),
     };
     return next();
   } catch (err) {
