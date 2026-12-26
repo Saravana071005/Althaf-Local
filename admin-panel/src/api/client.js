@@ -431,6 +431,7 @@ export async function apiRequest(path, options = {}) {
   let response;
   try {
     response = await fetch(`${getApiBaseUrl()}${path}`, {
+      cache: fetchOptions.cache || 'no-store',
       ...fetchOptions,
       headers,
       signal: fetchOptions.signal || (controller ? controller.signal : undefined),

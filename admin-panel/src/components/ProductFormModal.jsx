@@ -1,13 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Upload, X, Image as ImageIcon, Trash2, Eye, EyeOff } from 'lucide-react';
+import { Upload, X, Image as ImageIcon, Trash2, Eye, EyeOff, Plus } from 'lucide-react';
 import { AVAILABILITY } from '../../../../shared/constants/availability.js';
 import { resolveImageUrl } from '../../../../shared/utils/formatters.js';
 import { API_BASE_URL } from '../api/client';
+import {
+  CATEGORY_MAX_LENGTH,
+  validateCategoryNameClient,
+} from '../utils/categoryValidation';
 
 export default function ProductFormModal({
   open,
   initialProduct,
   categories,
+  onCreateCategory,
   onSave,
   onClose,
 }) {
@@ -26,6 +31,10 @@ export default function ProductFormModal({
   const [removeImage, setRemoveImage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [showInlineCat, setShowInlineCat] = useState(false);
+  const [inlineCatName, setInlineCatName] = useState('');
+  const [inlineCatBusy, setInlineCatBusy] = useState(false);
+  const [inlineCatErr, setInlineCatErr] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -60,7 +69,18 @@ export default function ProductFormModal({
     }
     setErrorMsg('');
     setSubmitting(false);
+    setShowInlineCat(false);
+    setInlineCatName('');
+    setInlineCatBusy(false);
+    setInlineCatErr('');
   }, [open, initialProduct]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (!categoryId && categories.length > 0) {
+      setCategoryId(categories[0]._id);
+    }
+  }, [open, categoryId, categories]);
 
   useEffect(() => {
     return () => {
@@ -244,17 +264,90 @@ export default function ProductFormModal({
           {/* 3. Category & 4. Price */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
             <div>
-              <label htmlFor="pf-cat" className="form-label">3. Category *</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <label htmlFor="pf-cat" className="form-label" style={{ marginBottom: 0 }}>
+                  3. Category *
+                </label>
+                {onCreateCategory ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '0.1rem 0.35rem', fontSize: '0.74rem' }}
+                    onClick={() => {
+                      setShowInlineCat((v) => !v);
+                      setInlineCatErr('');
+                    }}
+                  >
+                    <Plus size={12} /> {showInlineCat ? 'Cancel' : 'Add Category'}
+                  </button>
+                ) : null}
+              </div>
               <select
                 id="pf-cat"
                 className="select-field"
                 value={categoryId}
                 onChange={(e) => setCategoryId(e.target.value)}
+                style={{ marginTop: 6 }}
               >
+                {categories.length === 0 ? (
+                  <option value="">No categories yet — create one</option>
+                ) : null}
                 {categories.map((cat) => (
                   <option key={cat._id} value={cat._id}>{cat.name}</option>
                 ))}
               </select>
+
+              {showInlineCat && onCreateCategory ? (
+                <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type="text"
+                      className="input-field"
+                      style={{ padding: '0.35rem 0.55rem', fontSize: '0.82rem' }}
+                      placeholder="New category name"
+                      maxLength={CATEGORY_MAX_LENGTH}
+                      disabled={inlineCatBusy}
+                      value={inlineCatName}
+                      onChange={(e) => {
+                        setInlineCatName(e.target.value);
+                        if (inlineCatErr) setInlineCatErr('');
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={inlineCatBusy}
+                      onClick={async () => {
+                        if (inlineCatBusy) return;
+                        const check = validateCategoryNameClient(inlineCatName, categories);
+                        if (!check.valid) {
+                          setInlineCatErr(check.error);
+                          return;
+                        }
+                        setInlineCatErr('');
+                        setInlineCatBusy(true);
+                        try {
+                          const created = await onCreateCategory(check.cleaned);
+                          if (created?._id) setCategoryId(created._id);
+                          setInlineCatName('');
+                          setShowInlineCat(false);
+                        } catch (err) {
+                          setInlineCatErr(err?.message || 'Unable to add category.');
+                        } finally {
+                          setInlineCatBusy(false);
+                        }
+                      }}
+                    >
+                      {inlineCatBusy ? 'Saving...' : 'Save'}
+                    </button>
+                  </div>
+                  {inlineCatErr ? (
+                    <span style={{ fontSize: '0.75rem', color: '#b91c1c', fontWeight: 600 }}>
+                      {inlineCatErr}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
 
             <div>

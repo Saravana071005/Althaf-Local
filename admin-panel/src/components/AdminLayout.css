@@ -1718,11 +1718,26 @@
   align-items: center;
 }
 
+.takeaway-cat-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
 .takeaway-cat-pills {
   display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
   gap: 0.35rem;
   overflow-x: auto;
   padding-bottom: 0.25rem;
+}
+
+.takeaway-add-cat-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 0.3rem 0.62rem;
+  font-size: 0.75rem;
 }
 
 .takeaway-product-grid {
@@ -1969,4 +1984,168 @@
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
+}
+
+.takeaway-incart-pill {
+  font-size: 0.7rem;
+  font-weight: 800;
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+  border-radius: 999px;
+  padding: 0.06rem 0.42rem;
+}
+
+.takeaway-cart-table-wrap {
+  max-height: 255px;
+  overflow-y: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+}
+
+.takeaway-cart-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.79rem;
+}
+
+.takeaway-cart-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f1f5f9;
+  color: var(--brand-navy);
+  font-weight: 700;
+  font-size: 0.71rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  text-align: left;
+  padding: 0.4rem 0.45rem;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.takeaway-cart-table th.num,
+.takeaway-cart-table td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.takeaway-cart-table th.act,
+.takeaway-cart-table td.act {
+  text-align: center;
+  width: 44px;
+}
+
+.takeaway-cart-table td {
+  padding: 0.36rem 0.45rem;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+
+.takeaway-cart-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.takeaway-cart-table .prod-cell__name {
+  font-weight: 600;
+  color: var(--brand-navy);
+  line-height: 1.25;
+}
+
+.takeaway-cart-table .prod-cell__name code {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: var(--brand-navy);
+  background: #e2e8f0;
+  padding: 0.04rem 0.28rem;
+  border-radius: 4px;
+  margin-right: 3px;
+}
+
+.takeaway-cart-table td.muted {
+  color: var(--text-secondary);
+}
+
+.takeaway-cart-table td.amt {
+  font-weight: 700;
+  color: var(--brand-navy);
+}
+
+.takeaway-table-qty {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+}
+
+.takeaway-remove-btn {
+  color: #b91c1c !important;
+  padding: 0.2rem 0.32rem !important;
+}
+
+.takeaway-pay-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-default);
+  background: #ffffff;
+  color: var(--brand-navy);
+  font-weight: 700;
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.takeaway-pay-btn--active {
+  background: var(--brand-navy);
+  border-color: var(--brand-navy);
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(23, 41, 71, 0.18);
+}
+
+.takeaway-upi-panel {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+}
+
+.takeaway-upi-panel__qr {
+  width: 78px;
+  height: 78px;
+  object-fit: contain;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  padding: 2px;
+  background: #ffffff;
+}
+
+.takeaway-upi-panel__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.78rem;
+  color: var(--brand-navy);
+}
+
+.takeaway-cash-hint {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  padding: 0.18rem 0.1rem;
+}
+
+.takeaway-kbd-hint {
+  font-size: 0.69rem;
+  color: var(--text-secondary);
 }

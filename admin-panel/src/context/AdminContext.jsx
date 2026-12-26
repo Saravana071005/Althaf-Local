@@ -21,6 +21,10 @@ import {
   setAuthToken,
   setCustomApiBaseUrl,
 } from '../api/client';
+import {
+  normalizeCategoryName,
+  upsertCategorySorted,
+} from '../utils/categoryValidation';
 
 const AdminContext = createContext(null);
 
@@ -156,6 +160,7 @@ export function AdminProvider({ children }) {
   const [takeawayBills, setTakeawayBills] = useState([]);
   const [adminStaffAccounts, setAdminStaffAccounts] = useState([]);
   const [systemPrinters, setSystemPrinters] = useState([]);
+  const [printQueueState, setPrintQueueState] = useState({ jobs: [], pendingCount: 0 });
   const [printerServiceWarning, setPrinterServiceWarning] = useState('');
   const [printerConfig, setPrinterConfigState] = useState(() => {
     try {
@@ -866,10 +871,11 @@ export function AdminProvider({ children }) {
 
   // Product & Menu Master Control CRUD (Admin only)
   const createProduct = useCallback(
-    async (formData) => {
+    async (payloadOrFormData) => {
+      const isFormData = payloadOrFormData instanceof FormData;
       const created = await apiRequest('/api/products', {
         method: 'POST',
-        body: formData,
+        body: isFormData ? payloadOrFormData : JSON.stringify(payloadOrFormData),
       });
       setProducts((prev) => [created, ...prev]);
       showToast(`Created "${created.productName}" in shared catalog.`, 'success');
@@ -948,12 +954,28 @@ export function AdminProvider({ children }) {
 
   // Category CRUD (Admin only)
   const createCategory = useCallback(
-    async (name) => {
+    async (nameOrPayload) => {
+      const rawPayload =
+        typeof nameOrPayload === 'string' ? { name: nameOrPayload } : nameOrPayload || {};
+      const cleanName = normalizeCategoryName(rawPayload.name);
+      if (!cleanName) {
+        throw new Error('Category name is required.');
+      }
       const created = await apiRequest('/api/categories', {
         method: 'POST',
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({
+          ...rawPayload,
+          name: cleanName,
+        }),
       });
-      await apiRequest('/api/categories').then(setCategories);
+      if (created?._id) {
+        setCategories((prev) => upsertCategorySorted(prev, created));
+      }
+      apiRequest('/api/categories')
+        .then((fresh) => {
+          if (Array.isArray(fresh)) setCategories(fresh);
+        })
+        .catch(() => {});
       showToast(`Category "${created.name}" created.`, 'success');
       return created;
     },
@@ -1573,6 +1595,12 @@ export function AdminProvider({ children }) {
     if (Array.isArray(res?.printers)) {
       setSystemPrinters(res.printers);
     }
+    if (res?.queue) {
+      setPrintQueueState({
+        jobs: Array.isArray(res.queue.jobs) ? res.queue.jobs : [],
+        pendingCount: Number(res.queue.pendingCount || 0),
+      });
+    }
     if (res?.config) {
       setPrinterConfigState(res.config);
       try {
@@ -1634,6 +1662,12 @@ export function AdminProvider({ children }) {
           if (Array.isArray(res?.printers)) {
             setSystemPrinters(res.printers);
           }
+          if (res?.queue) {
+            setPrintQueueState({
+              jobs: Array.isArray(res.queue.jobs) ? res.queue.jobs : [],
+              pendingCount: Number(res.queue.pendingCount || 0),
+            });
+          }
           if (res?.config) {
             setPrinterConfigState(res.config);
           }
@@ -1648,6 +1682,88 @@ export function AdminProvider({ children }) {
         .catch(() => {});
     }
   }, [user]);
+
+  const clearPrinterErrorJobs = useCallback(
+    async (printerName) => {
+      const bridge = typeof window !== 'undefined' ? window.__ALTAF_DESKTOP__ : null;
+      if (!bridge || typeof bridge.clearPrinterErrorJobs !== 'function') {
+        return { ok: false, error: 'Spooler queue cleanup requires Windows Desktop EXE.' };
+      }
+      const res = await bridge.clearPrinterErrorJobs(printerName);
+      if (Array.isArray(res?.printers)) {
+        setSystemPrinters(res.printers);
+      }
+      if (res?.ok) {
+        showToast(
+          res.removed > 0
+            ? `Cleared ${res.removed} stuck error job(s) from Windows queue.`
+            : 'No stuck error jobs found in queue.',
+          res.removed > 0 ? 'success' : 'info'
+        );
+      } else {
+        showToast(res?.error || 'Unable to clear printer queue.', 'error');
+      }
+      return res;
+    },
+    [showToast]
+  );
+
+  const loggedQueueTransitionsRef = useRef(new Set());
+
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.__ALTAF_DESKTOP__ : null;
+    if (!user || normalizeUserRole(user.role) === 'CHEF') return undefined;
+    if (!bridge || typeof bridge.onPrintQueueUpdate !== 'function') return undefined;
+
+    const unsubscribe = bridge.onPrintQueueUpdate((payload) => {
+      setPrintQueueState({
+        jobs: Array.isArray(payload?.jobs) ? payload.jobs : [],
+        pendingCount: Number(payload?.pendingCount || 0),
+      });
+
+      const job = payload?.changedJob;
+      if (!job) return;
+      const terminalStates = new Set([
+        'PRINTED',
+        'FAILED',
+        'PRINTER_OFFLINE',
+        'PRINTER_DISCONNECTED',
+      ]);
+      const isPendingSpoolerWarn =
+        job.state === 'WAITING_IN_QUEUE' &&
+        (job.code === 'SPOOLER_PENDING' || job.code === 'SPOOLER_UNVERIFIED');
+      if (!terminalStates.has(job.state) && !isPendingSpoolerWarn) return;
+
+      const sig = `${job.jobId}:${job.state}:${job.code || ''}`;
+      if (loggedQueueTransitionsRef.current.has(sig)) return;
+      loggedQueueTransitionsRef.current.add(sig);
+      if (loggedQueueTransitionsRef.current.size > 200) {
+        const first = loggedQueueTransitionsRef.current.values().next().value;
+        if (first) loggedQueueTransitionsRef.current.delete(first);
+      }
+
+      if (job.billId) {
+        logTakeawayPrintResult(job.billId, {
+          status: job.state === 'PRINTED' ? 'SUCCESS' : 'FAILED',
+          printerName: job.printerName || '',
+          errorMessage: job.state === 'PRINTED' ? '' : job.error || 'Printer failed.',
+        }).catch(() => {});
+      }
+
+      if (job.state === 'PRINTED') {
+        showToast(
+          `Printed ${job.billNumber || 'receipt'} (${job.durationMs || 0}ms, spooler verified).`,
+          'success'
+        );
+      } else {
+        showToast(job.error || `Print issue for ${job.billNumber || 'receipt'}.`, 'error');
+      }
+    });
+
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, [user, logTakeawayPrintResult, showToast]);
 
   const closeTableSession = useCallback(
     async (tableNumber, { collectPayment = false, paymentMethod = 'CASH' } = {}) => {
@@ -1865,6 +1981,7 @@ export function AdminProvider({ children }) {
       adminStaffAccounts,
       takeawayBills,
       systemPrinters,
+      printQueueState,
       printerServiceWarning,
       printerConfig,
       tableMonitoring,
@@ -1944,6 +2061,7 @@ export function AdminProvider({ children }) {
       logTakeawayPrintResult,
       loadPrinterSetup,
       savePrinterConfig,
+      clearPrinterErrorJobs,
       currentApiUrl,
       switchBackendUrl,
       testBackendUrl,
@@ -1970,6 +2088,7 @@ export function AdminProvider({ children }) {
       adminStaffAccounts,
       takeawayBills,
       systemPrinters,
+      printQueueState,
       printerServiceWarning,
       printerConfig,
       customers,
@@ -2048,6 +2167,7 @@ export function AdminProvider({ children }) {
       logTakeawayPrintResult,
       loadPrinterSetup,
       savePrinterConfig,
+      clearPrinterErrorJobs,
     ]
   );
 

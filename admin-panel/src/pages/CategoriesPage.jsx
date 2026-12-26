@@ -17,6 +17,10 @@ import { formatCurrency, resolveImageUrl } from '../../../../shared/utils/format
 import { API_BASE_URL } from '../api/client';
 import { AvailabilityBadge } from '../components/StatusBadges';
 import { useAdmin } from '../context/AdminContext';
+import {
+  CATEGORY_MAX_LENGTH,
+  validateCategoryNameClient,
+} from '../utils/categoryValidation';
 
 export default function CategoriesPage() {
   const {
@@ -29,9 +33,12 @@ export default function CategoriesPage() {
   } = useAdmin();
 
   const [newName, setNewName] = useState('');
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [addError, setAddError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState(null);
   const [editVal, setEditVal] = useState('');
+  const [renamingBusy, setRenamingBusy] = useState(false);
   const [togglingId, setTogglingId] = useState(null);
   const [expandedCatId, setExpandedCatId] = useState(null);
 
@@ -62,25 +69,43 @@ export default function CategoriesPage() {
 
   const handleAdd = async (e) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (addingCategory) return;
+    const check = validateCategoryNameClient(newName, categories);
+    if (!check.valid) {
+      setAddError(check.error);
+      showToast(check.error, 'warning');
+      return;
+    }
+
+    setAddError('');
+    setAddingCategory(true);
     try {
-      await createCategory(newName.trim());
+      await createCategory(check.cleaned);
       setNewName('');
     } catch (err) {
-      showToast(err.message, 'error');
+      const msg = err?.message || 'Unable to create category.';
+      setAddError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setAddingCategory(false);
     }
   };
 
   const handleSaveRename = async (id) => {
-    if (!editVal.trim()) {
-      showToast('Category name cannot be empty.', 'warning');
+    if (renamingBusy) return;
+    const check = validateCategoryNameClient(editVal, categories, id);
+    if (!check.valid) {
+      showToast(check.error, 'warning');
       return;
     }
+    setRenamingBusy(true);
     try {
-      await renameCategory(id, { name: editVal.trim() });
+      await renameCategory(id, { name: check.cleaned });
       setEditingId(null);
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(err?.message || 'Unable to rename category.', 'error');
+    } finally {
+      setRenamingBusy(false);
     }
   };
 
@@ -147,13 +172,23 @@ export default function CategoriesPage() {
               id="cat-create"
               type="text"
               className="input-field"
+              maxLength={CATEGORY_MAX_LENGTH}
               value={newName}
-              onChange={(e) => setNewName(e.target.value)}
+              disabled={addingCategory}
+              onChange={(e) => {
+                setNewName(e.target.value);
+                if (addError) setAddError('');
+              }}
               placeholder="e.g. Desserts, Tandoor Breads"
             />
+            {addError ? (
+              <div style={{ marginTop: 4, fontSize: '0.78rem', fontWeight: 600, color: '#b91c1c' }} role="alert">
+                {addError}
+              </div>
+            ) : null}
           </div>
-          <button type="submit" className="btn btn-primary">
-            <Plus size={16} /> Add Category
+          <button type="submit" className="btn btn-primary" disabled={addingCategory}>
+            <Plus size={16} /> {addingCategory ? 'Adding...' : 'Add Category'}
           </button>
         </form>
 

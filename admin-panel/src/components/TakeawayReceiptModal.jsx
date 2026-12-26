@@ -57,6 +57,9 @@ export default function TakeawayReceiptModal({
         printerName: printerConfig?.printerName || '',
         paperWidthMm: paperWidth,
         silent: printerConfig?.silentPrint ?? true,
+        billId: bill._id,
+        billNumber,
+        clientPrintKey: `reprint-${bill._id}-${Date.now()}`,
       });
 
       if (onLogPrintResult) {

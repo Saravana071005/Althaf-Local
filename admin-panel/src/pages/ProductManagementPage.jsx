@@ -233,6 +233,7 @@ export default function ProductManagementPage() {
     categories,
     loadingData,
     refreshAllData,
+    createCategory,
     createProduct,
     updateProduct,
     setProductAvailability,
@@ -1348,6 +1349,7 @@ export default function ProductManagementPage() {
         open={formModalOpen}
         initialProduct={editingProduct}
         categories={categories}
+        onCreateCategory={createCategory}
         onSave={async (formData) => {
           if (editingProduct) {
             await updateProduct(editingProduct._id, formData);

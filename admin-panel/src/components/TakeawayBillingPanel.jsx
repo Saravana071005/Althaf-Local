@@ -1,14 +1,17 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Banknote,
   CheckCircle2,
   Minus,
   Plus,
   Printer,
+  QrCode,
   Receipt,
   RefreshCw,
   Search,
   ShoppingBag,
+  Tags,
   Trash2,
   UserCheck,
   X,
@@ -23,6 +26,10 @@ import {
 import { API_BASE_URL } from '../api/client';
 import { useAdmin } from '../context/AdminContext';
 import {
+  CATEGORY_MAX_LENGTH,
+  validateCategoryNameClient,
+} from '../utils/categoryValidation';
+import {
   calculateOrderTaxBreakdown,
   formatProductCode,
   fromPaise,
@@ -35,6 +42,7 @@ import {
   printReceiptHtmlWithBridge,
 } from '../utils/thermalReceipt';
 import ConfirmDialog from './ConfirmDialog';
+import QrCodeDisplay from './QrCodeDisplay';
 import { PaymentStatusBadge } from './StatusBadges';
 import TakeawayReceiptModal from './TakeawayReceiptModal';
 
@@ -45,6 +53,127 @@ function makeClientRequestId() {
   return `ta-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function recordTakeawayPerf(patch) {
+  if (typeof window === 'undefined') return;
+  const cur = window.__ALTAF_TAKEAWAY_PERF__ || {};
+  window.__ALTAF_TAKEAWAY_PERF__ = {
+    ...cur,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function formatPrintStateBadge(state) {
+  switch (state) {
+    case 'PRINTED':
+      return { label: 'Printed Successfully', cls: 'badge-available' };
+    case 'PRINTING':
+      return { label: 'Printing...', cls: 'badge-navy' };
+    case 'WAITING_IN_QUEUE':
+      return { label: 'Waiting in Queue', cls: 'badge-limited' };
+    case 'PRINTER_OFFLINE':
+      return { label: 'Printer Offline', cls: 'badge-unavailable' };
+    case 'PRINTER_DISCONNECTED':
+      return { label: 'Printer Disconnected', cls: 'badge-unavailable' };
+    case 'FAILED':
+      return { label: 'Print Failed', cls: 'badge-unavailable' };
+    default:
+      return { label: 'Ready to Print', cls: 'badge-available' };
+  }
+}
+
+const TakeawayProductTile = memo(function TakeawayProductTile({
+  product,
+  qtyInCart,
+  onAdd,
+  onDec,
+}) {
+  const isUnavail = product.availability === AVAILABILITY.UNAVAILABLE;
+  return (
+    <div
+      className={`takeaway-product-card ${isUnavail ? 'takeaway-product-card--unavail' : ''} ${qtyInCart > 0 ? 'takeaway-product-card--selected' : ''}`}
+    >
+      <div className="takeaway-product-card__top">
+        <span className="takeaway-id-pill">ID {product._numCode}</span>
+        {qtyInCart > 0 ? (
+          <span className="takeaway-incart-pill">×{qtyInCart}</span>
+        ) : isUnavail ? (
+          <span className="badge badge-unavailable" style={{ fontSize: '0.62rem', padding: '0.08rem 0.36rem' }}>
+            Out
+          </span>
+        ) : product.availability === AVAILABILITY.LIMITED ? (
+          <span className="badge badge-limited" style={{ fontSize: '0.62rem', padding: '0.08rem 0.36rem' }}>
+            Limited
+          </span>
+        ) : null}
+      </div>
+
+      <div
+        className="takeaway-product-card__body"
+        onClick={() => !isUnavail && onAdd(product, 1)}
+        role="button"
+        tabIndex={isUnavail ? -1 : 0}
+        onKeyDown={(e) => {
+          if (!isUnavail && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            onAdd(product, 1);
+          }
+        }}
+      >
+        {product._thumb ? (
+          <img
+            src={product._thumb}
+            alt={product.productName}
+            className="takeaway-product-card__img"
+            loading="lazy"
+            decoding="async"
+          />
+        ) : null}
+        <div className="takeaway-product-card__title">{product.productName}</div>
+        <div className="takeaway-product-card__meta">
+          <span>{product.categoryId?.name || 'Menu'}</span>
+          <strong>{formatCurrency(product._rate)}</strong>
+        </div>
+      </div>
+
+      <div className="takeaway-product-card__actions">
+        {qtyInCart > 0 ? (
+          <div className="takeaway-qty-stepper">
+            <button
+              type="button"
+              className="btn btn-outline btn-sm takeaway-qty-btn"
+              onClick={() => onDec(product._id, qtyInCart - 1)}
+              aria-label={`Decrease quantity for ${product.productName}`}
+            >
+              <Minus size={13} />
+            </button>
+            <span className="takeaway-qty-val">{qtyInCart}</span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm takeaway-qty-btn"
+              disabled={isUnavail}
+              onClick={() => onAdd(product, 1)}
+              aria-label={`Increase quantity for ${product.productName}`}
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            style={{ width: '100%' }}
+            disabled={isUnavail}
+            onClick={() => onAdd(product, 1)}
+          >
+            <Plus size={13} /> Add
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
 export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
   const {
     user,
@@ -54,6 +183,7 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
     takeawayBills,
     printerConfig,
     systemPrinters,
+    printQueueState,
     printerServiceWarning,
     fetchTakeawayBills,
     createTakeawayBill,
@@ -61,13 +191,19 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
     logTakeawayPrintResult,
     loadPrinterSetup,
     savePrinterConfig,
+    clearPrinterErrorJobs,
+    createCategory,
     showToast,
   } = useAdmin();
 
   const [subTab, setSubTab] = useState('pos'); // 'pos' | 'bills' | 'printers'
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
-  const [cart, setCart] = useState([]); // [{ productId, productName, productNumber, productNumberCode, legacyProductId, unitPrice, quantity }]
+  const [addCatModalOpen, setAddCatModalOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [addCategoryError, setAddCategoryError] = useState('');
+  const [cart, setCart] = useState([]);
   const [customerName, setCustomerName] = useState('');
   const [customerMobile, setCustomerMobile] = useState('');
   const [paymentMethod, setPaymentMethod] = useState(PAYMENT_METHODS.CASH);
@@ -76,7 +212,7 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
 
   const [activeReceiptBill, setActiveReceiptBill] = useState(null);
   const [receiptPrintError, setReceiptPrintError] = useState('');
-  const [lastBillBanner, setLastBillBanner] = useState(null); // { bill, printOk, printError }
+  const [lastSubmittedBill, setLastSubmittedBill] = useState(null); // { bill, mode, localPrintFallbackError }
 
   // Saved Bills state
   const [billSearch, setBillSearch] = useState('');
@@ -86,52 +222,107 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
   // Printer setup draft
   const [printerDraft, setPrinterDraft] = useState(printerConfig);
   const [loadingPrinters, setLoadingPrinters] = useState(false);
+  const [clearingPrinterName, setClearingPrinterName] = useState('');
   const [testingPrint, setTestingPrint] = useState(false);
+  const [perfDisplay, setPerfDisplay] = useState(() =>
+    typeof window !== 'undefined' ? window.__ALTAF_TAKEAWAY_PERF__ || {} : {}
+  );
 
   const draftRequestIdRef = useRef(makeClientRequestId());
+  const searchInputRef = useRef(null);
+  const latestQtyInputRef = useRef(null);
+
+  const isElectronDesktop =
+    typeof window !== 'undefined' && Boolean(window.__ALTAF_DESKTOP__?.isDesktop);
 
   useEffect(() => {
     setPrinterDraft(printerConfig);
   }, [printerConfig]);
 
-  const sortedProducts = useMemo(() => {
-    return [...products].sort((a, b) => {
-      const aNum = Number(a.productNumber || 999999);
-      const bNum = Number(b.productNumber || 999999);
-      if (aNum !== bNum) return aNum - bNum;
-      return String(a.productName || '').localeCompare(String(b.productName || ''));
-    });
+  useEffect(() => {
+    if (selectedCategory !== 'ALL' && !categories.some((c) => c._id === selectedCategory)) {
+      setSelectedCategory('ALL');
+    }
+  }, [categories, selectedCategory]);
+
+  const handleOpenAddCategoryModal = () => {
+    setNewCategoryName('');
+    setAddCategoryError('');
+    setAddCatModalOpen(true);
+  };
+
+  const handleSubmitTakeawayCategory = async (e) => {
+    e.preventDefault();
+    if (addingCategory) return;
+
+    const check = validateCategoryNameClient(newCategoryName, categories);
+    if (!check.valid) {
+      setAddCategoryError(check.error);
+      showToast(check.error, 'warning');
+      return;
+    }
+
+    setAddCategoryError('');
+    setAddingCategory(true);
+    try {
+      await createCategory(check.cleaned);
+      setNewCategoryName('');
+      setAddCatModalOpen(false);
+    } catch (err) {
+      const msg = err?.message || 'Unable to add category.';
+      setAddCategoryError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setAddingCategory(false);
+    }
+  };
+
+  // Pre-index products once per snapshot for <1ms search filtering
+  const indexedProducts = useMemo(() => {
+    return [...products]
+      .sort((a, b) => {
+        const aNum = Number(a.productNumber || 999999);
+        const bNum = Number(b.productNumber || 999999);
+        if (aNum !== bNum) return aNum - bNum;
+        return String(a.productName || '').localeCompare(String(b.productName || ''));
+      })
+      .map((p) => {
+        const numCode = formatProductCode(p);
+        const rate = Number((p.hasActiveOffer ? p.effectivePrice : p.price) || 0);
+        return {
+          ...p,
+          _numCode: numCode,
+          _numVal: Number(p.productNumber || 0),
+          _rate: rate,
+          _thumb: p.imageUrl ? resolveImageUrl(p.imageUrl, API_BASE_URL) : '',
+          _searchText: `${p.productName || ''} ${numCode} ${p.productId || ''} ${p.categoryId?.name || ''}`.toLowerCase(),
+        };
+      });
   }, [products]);
 
   const filteredProducts = useMemo(() => {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const q = searchQuery.trim().toLowerCase();
     const numericQuery = /^\d+$/.test(q) ? Number(q) : null;
 
-    return sortedProducts.filter((p) => {
+    const list = indexedProducts.filter((p) => {
       const catId = p.categoryId?._id || p.categoryId;
       if (selectedCategory !== 'ALL' && catId !== selectedCategory) return false;
       if (!q) return true;
-      const numCode = formatProductCode(p).toLowerCase();
-      return (
-        String(p.productName || '').toLowerCase().includes(q) ||
-        numCode.includes(q) ||
-        (numericQuery !== null && Number(p.productNumber) === numericQuery) ||
-        String(p.productId || '').toLowerCase().includes(q) ||
-        String(p.categoryId?.name || '').toLowerCase().includes(q)
-      );
+      return p._searchText.includes(q) || (numericQuery !== null && p._numVal === numericQuery);
     });
-  }, [sortedProducts, searchQuery, selectedCategory]);
+    if (typeof performance !== 'undefined') {
+      const ms = Math.round((performance.now() - t0) * 100) / 100;
+      recordTakeawayPerf({ lastSearchMs: ms, catalogSize: indexedProducts.length });
+    }
+    return list;
+  }, [indexedProducts, searchQuery, selectedCategory]);
 
-  const cartByProductId = useMemo(() => {
+  const qtyByProductId = useMemo(() => {
     const map = new Map();
-    cart.forEach((item) => map.set(item.productId, item));
+    cart.forEach((item) => map.set(item.productId, item.quantity));
     return map;
   }, [cart]);
-
-  const effectiveUnitPrice = useCallback((product) => {
-    const p = product?.hasActiveOffer ? product?.effectivePrice : product?.price;
-    return Number(p || 0);
-  }, []);
 
   const addToCart = useCallback(
     (product, qtyDelta = 1) => {
@@ -140,7 +331,13 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
         showToast(`"${product.productName}" is marked Unavailable.`, 'error');
         return;
       }
-      const rate = effectiveUnitPrice(product);
+      const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+      const rate =
+        product._rate !== undefined
+          ? product._rate
+          : Number((product.hasActiveOffer ? product.effectivePrice : product.price) || 0);
+      const code = product._numCode || formatProductCode(product);
+
       setCart((prev) => {
         const existing = prev.find((i) => i.productId === product._id);
         if (existing) {
@@ -156,26 +353,37 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
             productId: product._id,
             productName: product.productName,
             productNumber: product.productNumber ?? null,
-            productNumberCode: formatProductCode(product),
+            productNumberCode: code,
             legacyProductId: product.productId || '',
             unitPrice: rate,
             quantity: Math.max(1, qtyDelta),
           },
         ];
       });
+      if (typeof performance !== 'undefined') {
+        recordTakeawayPerf({
+          lastAddToCartMs: Math.round((performance.now() - t0) * 100) / 100,
+        });
+      }
     },
-    [effectiveUnitPrice, showToast]
+    [showToast]
   );
 
   const setItemQty = useCallback((productId, nextQty) => {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const q = Math.floor(Number(nextQty));
     if (!Number.isFinite(q) || q <= 0) {
       setCart((prev) => prev.filter((i) => i.productId !== productId));
-      return;
+    } else {
+      setCart((prev) =>
+        prev.map((i) => (i.productId === productId ? { ...i, quantity: Math.min(999, q) } : i))
+      );
     }
-    setCart((prev) =>
-      prev.map((i) => (i.productId === productId ? { ...i, quantity: Math.min(999, q) } : i))
-    );
+    if (typeof performance !== 'undefined') {
+      recordTakeawayPerf({
+        lastQtyUpdateMs: Math.round((performance.now() - t0) * 100) / 100,
+      });
+    }
   }, []);
 
   const handleQuickEnterAdd = (e) => {
@@ -186,222 +394,334 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
 
     const numericQuery = /^\d+$/.test(q) ? Number(q) : null;
     const exactMatch =
-      sortedProducts.find(
+      indexedProducts.find(
         (p) =>
-          (numericQuery !== null && Number(p.productNumber) === numericQuery) ||
-          formatProductCode(p).toLowerCase() === q ||
+          (numericQuery !== null && p._numVal === numericQuery) ||
+          p._numCode.toLowerCase() === q ||
           String(p.productId || '').toLowerCase() === q
       ) || (filteredProducts.length === 1 ? filteredProducts[0] : null);
 
     if (exactMatch) {
       addToCart(exactMatch, 1);
       setSearchQuery('');
-      showToast(`Added #${formatProductCode(exactMatch)} ${exactMatch.productName}`, 'info');
+      showToast(`Added #${exactMatch._numCode} ${exactMatch.productName}`, 'info');
     } else if (filteredProducts.length > 0) {
       addToCart(filteredProducts[0], 1);
-      showToast(`Added #${formatProductCode(filteredProducts[0])} ${filteredProducts[0].productName}`, 'info');
+      showToast(`Added #${filteredProducts[0]._numCode} ${filteredProducts[0].productName}`, 'info');
     }
   };
 
   const cartSummary = useMemo(() => {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const subtotalPaise = cart.reduce(
       (sum, item) => sum + toPaise(item.unitPrice) * Number(item.quantity || 1),
       0
     );
     const subtotalAmount = fromPaise(subtotalPaise);
     const calc = calculateOrderTaxBreakdown({ subtotalAmount, settings });
-    return {
+    const summary = {
+      lineCount: cart.length,
       itemCount: cart.reduce((s, i) => s + Number(i.quantity || 0), 0),
       ...calc,
     };
+    if (typeof performance !== 'undefined') {
+      recordTakeawayPerf({
+        lastCalcMs: Math.round((performance.now() - t0) * 100) / 100,
+      });
+    }
+    return summary;
   }, [cart, settings]);
 
-  const clearCartImmediately = () => {
+  const clearCartImmediately = useCallback(() => {
     setCart([]);
     setCustomerName('');
     setCustomerMobile('');
     setPaymentMethod(PAYMENT_METHODS.CASH);
     draftRequestIdRef.current = makeClientRequestId();
-  };
+  }, []);
 
-  const resolvePrinterTargetForPrint = async () => {
-    const isDesktop =
-      typeof window !== 'undefined' && typeof window.__ALTAF_DESKTOP__?.getPrinters === 'function';
-    if (!isDesktop) {
+  const upiQrConfig = useMemo(() => {
+    const customImg = settings?.upiQrImageUrl
+      ? resolveImageUrl(settings.upiQrImageUrl, API_BASE_URL)
+      : '';
+    const upiId = String(settings?.upiId || '').trim();
+    const merchant = String(settings?.upiMerchantName || settings?.restaurantName || 'ALTHAF FOOD COURT').trim();
+    const amount = Number(cartSummary.grandTotalAmount || 0);
+    const uri = upiId
+      ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(merchant)}&cu=INR${
+          amount > 0 ? `&am=${amount.toFixed(2)}` : ''
+        }`
+      : '';
+    return { customImg, upiId, merchant, uri };
+  }, [settings, cartSummary.grandTotalAmount]);
+
+  const headerPrinterStatus = useMemo(() => {
+    const queueJobs = Array.isArray(printQueueState?.jobs) ? printQueueState.jobs : [];
+    const activePrinting = queueJobs.find((j) => j.state === 'PRINTING');
+    if (activePrinting) {
       return {
-        isDesktop: false,
-        canSilentPrint: true,
-        printerName: 'Browser Print',
-        paperWidthMm: Number(printerConfig?.paperWidthMm) === 58 ? 58 : 80,
+        state: 'PRINTING',
+        label: `Printing ${activePrinting.billNumber || ''}...`,
+        cls: 'badge-navy',
+      };
+    }
+    if (Number(printQueueState?.pendingCount || 0) > 0) {
+      return {
+        state: 'WAITING_IN_QUEUE',
+        label: `Waiting in Queue (${printQueueState.pendingCount})`,
+        cls: 'badge-limited',
+      };
+    }
+    if (!isElectronDesktop) {
+      return { state: 'READY', label: 'Browser Preview', cls: 'badge-silver' };
+    }
+    if (printerServiceWarning) {
+      return { state: 'FAILED', label: 'Printer Warning', cls: 'badge-unavailable' };
+    }
+    if (systemPrinters.length === 0) {
+      return { state: 'PRINTER_DISCONNECTED', label: 'Printer Disconnected', cls: 'badge-unavailable' };
+    }
+
+    const savedName = String(printerConfig?.printerName || '').trim();
+    const selected = savedName
+      ? systemPrinters.find((p) => p.name === savedName)
+      : systemPrinters.find((p) => !p.isVirtual && p.isReady) || systemPrinters[0];
+
+    if (savedName && !selected) {
+      return { state: 'PRINTER_DISCONNECTED', label: 'Printer Disconnected', cls: 'badge-unavailable' };
+    }
+    if (selected?.isOffline) {
+      return { state: 'PRINTER_OFFLINE', label: 'Printer Offline', cls: 'badge-unavailable' };
+    }
+    if (selected?.hasError || selected?.isPaused) {
+      return {
+        state: 'FAILED',
+        label: selected.statusLabel || 'Printer Error',
+        cls: 'badge-unavailable',
       };
     }
 
-    const res = await loadPrinterSetup();
-    const printers = Array.isArray(res?.printers) ? res.printers : [];
-    const savedName = String(res?.config?.printerName || printerConfig?.printerName || '').trim();
-    const paperWidthMm =
-      Number(res?.config?.paperWidthMm || printerConfig?.paperWidthMm) === 58 ? 58 : 80;
-
-    if (printers.length === 0) {
-      return {
-        isDesktop: true,
-        canSilentPrint: false,
-        printerName: '',
-        paperWidthMm,
-        error:
-          'No thermal or Windows printers found. Bill was saved safely — connect your printer and click Retry Print.',
-      };
-    }
-
-    if (savedName) {
-      const match = printers.find((p) => p.name === savedName);
-      if (!match) {
-        return {
-          isDesktop: true,
-          canSilentPrint: false,
-          printerName: savedName,
-          paperWidthMm,
-          error: `Saved printer "${savedName}" is currently disconnected. Reconnect or select another printer and click Retry Print.`,
-        };
-      }
-      if (match.isOffline) {
-        return {
-          isDesktop: true,
-          canSilentPrint: false,
-          printerName: match.name,
-          paperWidthMm,
-          error: `Printer "${match.name}" appears ${match.statusLabel || 'Offline'}. Check power/cable and click Retry Print.`,
-        };
-      }
-      return { isDesktop: true, canSilentPrint: true, printerName: match.name, paperWidthMm };
-    }
-
-    // Auto-select strictly if single printer exists
-    if (printers.length === 1) {
-      const only = printers[0];
-      if (only.isOffline) {
-        return {
-          isDesktop: true,
-          canSilentPrint: false,
-          printerName: only.name,
-          paperWidthMm,
-          error: `Printer "${only.name}" is ${only.statusLabel || 'Offline'}. Check power/cable and click Retry Print.`,
-        };
-      }
-      return { isDesktop: true, canSilentPrint: true, printerName: only.name, paperWidthMm };
+    const lastJob = queueJobs[queueJobs.length - 1];
+    if (lastJob && lastJob.completedAt && Date.now() - Date.parse(lastJob.completedAt) < 12000) {
+      const badge = formatPrintStateBadge(lastJob.state);
+      return { state: lastJob.state, label: `${badge.label}`, cls: badge.cls };
     }
 
     return {
-      isDesktop: true,
-      canSilentPrint: false,
-      printerName: '',
-      paperWidthMm,
-      error:
-        'Multiple printers detected and no default thermal printer selected yet. Open Printer Setup, choose a printer, then click Retry Print.',
+      state: 'READY',
+      label: selected ? `Ready: ${selected.name}` : 'Ready to Print',
+      cls: 'badge-available',
     };
-  };
+  }, [printQueueState, isElectronDesktop, printerServiceWarning, systemPrinters, printerConfig]);
 
-  const handleCreateBill = async ({ markAsPaid, shouldPrint }) => {
-    if (submitting) return;
-    if (cart.length === 0) {
-      showToast('Add at least one product to the Takeaway bill first.', 'error');
-      return;
-    }
-
-    if (!user?.billingDisplayConfigured) {
-      showToast('Set your Billing Staff Name for this login session before generating a bill.', 'info');
-      onOpenStaffNameModal?.();
-      return;
-    }
-
-    const trimmedMobile = customerMobile.trim();
-    if (trimmedMobile) {
-      const digits = trimmedMobile.replace(/\D/g, '');
-      if (digits.length < 7) {
-        showToast('Enter a valid customer mobile number or leave it blank.', 'error');
-        return;
-      }
-    }
-
-    setSubmitting(true);
-    try {
-      const payload = {
-        items: cart.map((item) => ({
-          productId: item.productId,
-          quantity: item.quantity,
-        })),
-        customerName: customerName.trim(),
-        customerMobile: trimmedMobile,
-        paymentMethod,
-        markAsPaid: Boolean(markAsPaid),
-        clientRequestId: draftRequestIdRef.current,
-      };
-
-      const { bill } = await createTakeawayBill(payload);
-      if (!bill) {
-        throw new Error('Server did not return created Takeaway bill.');
-      }
-
-      // Bill is durably persisted in MongoDB; clear draft for next customer
-      clearCartImmediately();
-
-      if (!shouldPrint) {
-        setLastBillBanner({ bill, printOk: null, printError: '' });
+  // Fast non-blocking completion: save bill -> reset cart immediately for next customer -> enqueue print in background!
+  const handleCreateBill = useCallback(
+    async ({ markAsPaid, shouldPrint }) => {
+      if (submitting) return;
+      if (cart.length === 0) {
+        showToast('Add at least one product to the Takeaway bill first.', 'error');
         return;
       }
 
-      const target = await resolvePrinterTargetForPrint();
-      if (!target.canSilentPrint) {
-        const logged = await logTakeawayPrintResult(bill._id, {
-          status: 'FAILED',
-          printerName: target.printerName || '',
-          errorMessage: target.error,
-        }).catch(() => bill);
-        setLastBillBanner({ bill: logged || bill, printOk: false, printError: target.error });
-        setReceiptPrintError(target.error);
-        setActiveReceiptBill(logged || bill);
-        showToast(target.error, 'error');
+      if (!user?.billingDisplayConfigured) {
+        showToast('Set your Billing Staff Name for this login session before generating a bill.', 'info');
+        onOpenStaffNameModal?.();
         return;
       }
 
-      const receiptHtml = buildThermalReceiptHtml({
-        bill,
-        settings,
-        paperWidthMm: target.paperWidthMm,
-      });
-      const printRes = await printReceiptHtmlWithBridge({
-        html: receiptHtml,
-        printerName: target.printerName,
-        paperWidthMm: target.paperWidthMm,
-        silent: printerConfig?.silentPrint ?? true,
-      });
-
-      const updatedBill = await logTakeawayPrintResult(bill._id, {
-        status: printRes.ok ? 'SUCCESS' : 'FAILED',
-        printerName: printRes.printerName || target.printerName || '',
-        errorMessage: printRes.ok ? '' : printRes.error || 'Printer failed.',
-      }).catch(() => bill);
-
-      if (!printRes.ok) {
-        const msg = printRes.error || 'Thermal printer failed. Bill saved — click Retry Print.';
-        setLastBillBanner({ bill: updatedBill || bill, printOk: false, printError: msg });
-        setReceiptPrintError(msg);
-        setActiveReceiptBill(updatedBill || bill);
-        showToast(msg, 'error');
-      } else {
-        setLastBillBanner({ bill: updatedBill || bill, printOk: true, printError: '' });
-        setReceiptPrintError('');
-        showToast(
-          `Printed ${bill.billNumber || bill.orderCode} (${target.paperWidthMm}mm).`,
-          'success'
-        );
+      const trimmedMobile = customerMobile.trim();
+      if (trimmedMobile) {
+        const digits = trimmedMobile.replace(/\D/g, '');
+        if (digits.length < 7) {
+          showToast('Enter a valid customer mobile number or leave it blank.', 'error');
+          return;
+        }
       }
-    } catch (err) {
-      showToast(err.message || 'Failed to create Takeaway bill.', 'error');
-    } finally {
-      setSubmitting(false);
-    }
-  };
+
+      const tSaveStart = typeof performance !== 'undefined' ? performance.now() : 0;
+      setSubmitting(true);
+      try {
+        const payload = {
+          items: cart.map((item) => ({
+            productId: item.productId,
+            quantity: item.quantity,
+          })),
+          customerName: customerName.trim(),
+          customerMobile: trimmedMobile,
+          paymentMethod,
+          markAsPaid: Boolean(markAsPaid),
+          clientRequestId: draftRequestIdRef.current,
+        };
+
+        const { bill } = await createTakeawayBill(payload);
+        if (!bill) {
+          throw new Error('Server did not return created Takeaway bill.');
+        }
+
+        const billSaveMs =
+          typeof performance !== 'undefined'
+            ? Math.round((performance.now() - tSaveStart) * 100) / 100
+            : 0;
+        recordTakeawayPerf({ lastBillSaveMs: billSaveMs });
+
+        // Reset cart & request key immediately so cashier can start next bill without waiting on printer
+        clearCartImmediately();
+        window.setTimeout(() => {
+          searchInputRef.current?.focus();
+        }, 10);
+
+        const paperWidthMm = Number(printerConfig?.paperWidthMm) === 58 ? 58 : 80;
+        const shouldAutoPrint =
+          Boolean(shouldPrint) && (printerConfig?.autoPrintOnBill !== false || !isElectronDesktop);
+
+        if (!shouldAutoPrint) {
+          setLastSubmittedBill({ bill, mode: 'saved', localPrintFallbackError: '' });
+          return;
+        }
+
+        const receiptHtml = buildThermalReceiptHtml({
+          bill,
+          settings,
+          paperWidthMm,
+        });
+
+        const tPrintStart = typeof performance !== 'undefined' ? performance.now() : 0;
+        if (isElectronDesktop && typeof window.__ALTAF_DESKTOP__?.enqueuePrintJob === 'function') {
+          // Non-blocking FIFO background queue enqueue (<5ms): never freezes UI while spooler runs!
+          const enq = await printReceiptHtmlWithBridge({
+            html: receiptHtml,
+            printerName: printerConfig?.printerName || '',
+            paperWidthMm,
+            silent: printerConfig?.silentPrint ?? true,
+            billId: bill._id,
+            billNumber: bill.billNumber || bill.orderCode,
+            clientPrintKey: `bill-${bill._id}`,
+            nonBlocking: true,
+          });
+          const printEnqueueMs =
+            typeof performance !== 'undefined'
+              ? Math.round((performance.now() - tPrintStart) * 100) / 100
+              : 0;
+          recordTakeawayPerf({ lastPrintEnqueueMs: printEnqueueMs });
+          setPerfDisplay(window.__ALTAF_TAKEAWAY_PERF__ || {});
+
+          if (!enq?.ok) {
+            setLastSubmittedBill({
+              bill,
+              mode: 'error',
+              localPrintFallbackError: enq?.error || 'Could not queue print job.',
+            });
+            showToast(enq?.error || 'Could not queue print job.', 'error');
+          } else {
+            setLastSubmittedBill({ bill, mode: 'queued', localPrintFallbackError: '' });
+          }
+          return;
+        }
+
+        // Standard web preview fallback
+        const res = await printReceiptHtmlWithBridge({
+          html: receiptHtml,
+          printerName: printerConfig?.printerName || '',
+          paperWidthMm,
+          silent: printerConfig?.silentPrint ?? true,
+          billId: bill._id,
+          billNumber: bill.billNumber || bill.orderCode,
+        });
+        await logTakeawayPrintResult(bill._id, {
+          status: res.ok ? 'SUCCESS' : 'FAILED',
+          printerName: res.printerName || '',
+          errorMessage: res.ok ? '' : res.error || 'Browser print failed.',
+        }).catch(() => {});
+        setLastSubmittedBill({
+          bill,
+          mode: res.ok ? 'printed' : 'error',
+          localPrintFallbackError: res.ok ? '' : res.error || 'Print failed.',
+        });
+      } catch (err) {
+        showToast(err.message || 'Failed to create Takeaway bill.', 'error');
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [
+      submitting,
+      cart,
+      user?.billingDisplayConfigured,
+      customerMobile,
+      customerName,
+      paymentMethod,
+      createTakeawayBill,
+      clearCartImmediately,
+      printerConfig,
+      isElectronDesktop,
+      settings,
+      logTakeawayPrintResult,
+      onOpenStaffNameModal,
+      showToast,
+    ]
+  );
+
+  // Keyboard shortcuts (safe against input typing conflicts!)
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (subTab !== 'pos' || confirmClearOpen || addCatModalOpen || activeReceiptBill) return;
+      if (document.querySelector('.modal-backdrop')) return;
+
+      const targetTag = String(e.target?.tagName || '').toLowerCase();
+      const isTypingInInput =
+        targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select';
+
+      // Focus search: F2, Alt+F, or '/' (only when not already typing inside a field)
+      if (e.key === 'F2' || (e.altKey && e.key.toLowerCase() === 'f') || (e.key === '/' && !isTypingInInput)) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select?.();
+        return;
+      }
+
+      // Focus Qty input: F4 or Alt+Q
+      if (e.key === 'F4' || (e.altKey && e.key.toLowerCase() === 'q')) {
+        if (latestQtyInputRef.current) {
+          e.preventDefault();
+          latestQtyInputRef.current.focus();
+          latestQtyInputRef.current.select?.();
+        }
+        return;
+      }
+
+      // Payment method toggle: Alt+1 (CASH), Alt+2 (UPI)
+      if (e.altKey && e.key === '1') {
+        e.preventDefault();
+        setPaymentMethod(PAYMENT_METHODS.CASH);
+        return;
+      }
+      if (e.altKey && e.key === '2') {
+        e.preventDefault();
+        setPaymentMethod(PAYMENT_METHODS.UPI);
+        return;
+      }
+
+      // Complete & Print Bill: Ctrl+Enter or F9
+      if ((e.ctrlKey && e.key === 'Enter') || e.key === 'F9') {
+        if (cart.length > 0 && !submitting) {
+          e.preventDefault();
+          handleCreateBill({ markAsPaid: true, shouldPrint: true });
+        }
+        return;
+      }
+
+      // New Bill / Clear Cart: Alt+N (or Escape when not typing)
+      if ((e.altKey && e.key.toLowerCase() === 'n') || (e.key === 'Escape' && !isTypingInInput)) {
+        if (cart.length > 0) {
+          e.preventDefault();
+          setConfirmClearOpen(true);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [subTab, confirmClearOpen, addCatModalOpen, activeReceiptBill, cart.length, submitting, handleCreateBill]);
 
   const handleOpenSavedBills = async () => {
     setSubTab('bills');
@@ -417,6 +737,7 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
 
   const handleOpenPrinterSetup = async () => {
     setSubTab('printers');
+    setPerfDisplay(typeof window !== 'undefined' ? window.__ALTAF_TAKEAWAY_PERF__ || {} : {});
     setLoadingPrinters(true);
     try {
       await loadPrinterSetup();
@@ -424,6 +745,32 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
       showToast(err.message || 'Unable to inspect Windows printers.', 'error');
     } finally {
       setLoadingPrinters(false);
+    }
+  };
+
+  const handleRetryExistingBillPrint = async (bill) => {
+    if (!bill) return;
+    const paperWidthMm = Number(printerConfig?.paperWidthMm) === 58 ? 58 : 80;
+    const html = buildThermalReceiptHtml({ bill, settings, paperWidthMm });
+    if (isElectronDesktop && typeof window.__ALTAF_DESKTOP__?.enqueuePrintJob === 'function') {
+      const enq = await printReceiptHtmlWithBridge({
+        html,
+        printerName: printerConfig?.printerName || '',
+        paperWidthMm,
+        silent: printerConfig?.silentPrint ?? true,
+        billId: bill._id,
+        billNumber: bill.billNumber || bill.orderCode,
+        clientPrintKey: `retry-${bill._id}-${Date.now()}`,
+        nonBlocking: true,
+      });
+      if (!enq?.ok) {
+        showToast(enq?.error || 'Could not queue retry print.', 'error');
+      } else {
+        showToast(`Queued ${bill.billNumber || bill.orderCode} for reprint.`, 'info');
+      }
+    } else {
+      setReceiptPrintError('');
+      setActiveReceiptBill(bill);
     }
   };
 
@@ -442,9 +789,10 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
         printerName: printerDraft.printerName || '',
         paperWidthMm: Number(printerDraft.paperWidthMm) === 58 ? 58 : 80,
         silent: Boolean(printerDraft.silentPrint),
+        billNumber: 'TEST-SLIP',
       });
       if (res.ok) {
-        showToast(`Test print sent to ${res.printerName || 'printer'}.`, 'success');
+        showToast(`Test print verified on ${res.printerName || 'printer'} (${res.durationMs || 0}ms).`, 'success');
       } else {
         showToast(res.error || 'Test print failed.', 'error');
       }
@@ -475,8 +823,43 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
     return takeawayBills.find((b) => b._id === activeReceiptBill._id) || activeReceiptBill;
   }, [takeawayBills, activeReceiptBill]);
 
-  const isElectronDesktop =
-    typeof window !== 'undefined' && Boolean(window.__ALTAF_DESKTOP__?.isDesktop);
+  const latestBannerLiveJob = useMemo(() => {
+    if (!lastSubmittedBill?.bill?._id) return null;
+    const jobs = Array.isArray(printQueueState?.jobs) ? printQueueState.jobs : [];
+    const matches = jobs.filter((j) => j.billId === lastSubmittedBill.bill._id);
+    return matches.length > 0 ? matches[matches.length - 1] : null;
+  }, [lastSubmittedBill, printQueueState]);
+
+  const latestBannerSummary = useMemo(() => {
+    if (!lastSubmittedBill?.bill) return null;
+    const bill =
+      takeawayBills.find((b) => b._id === lastSubmittedBill.bill._id) || lastSubmittedBill.bill;
+    if (latestBannerLiveJob) {
+      const s = latestBannerLiveJob.state;
+      const isErr =
+        s === 'FAILED' || s === 'PRINTER_OFFLINE' || s === 'PRINTER_DISCONNECTED';
+      const isPendingWarn = s === 'WAITING_IN_QUEUE' && Boolean(latestBannerLiveJob.error);
+      return {
+        bill,
+        state: s,
+        isErr: isErr || isPendingWarn,
+        isOk: s === 'PRINTED',
+        badge: formatPrintStateBadge(s),
+        message: latestBannerLiveJob.error || '',
+      };
+    }
+    const isErr = lastSubmittedBill.mode === 'error' || bill.lastPrintStatus === 'FAILED';
+    return {
+      bill,
+      state: isErr ? 'FAILED' : lastSubmittedBill.mode === 'printed' ? 'PRINTED' : 'READY',
+      isErr,
+      isOk: lastSubmittedBill.mode === 'printed' || bill.lastPrintStatus === 'SUCCESS',
+      badge: isErr
+        ? formatPrintStateBadge('FAILED')
+        : { label: 'Saved Safely', cls: 'badge-available' },
+      message: lastSubmittedBill.localPrintFallbackError || bill.lastPrintError || '',
+    };
+  }, [lastSubmittedBill, takeawayBills, latestBannerLiveJob]);
 
   return (
     <div className="takeaway-pos-shell">
@@ -505,9 +888,20 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
             </span>
           </button>
 
+          <button
+            type="button"
+            className={`badge ${headerPrinterStatus.cls}`}
+            style={{ cursor: 'pointer', border: 'none', gap: 5, fontSize: '0.71rem' }}
+            onClick={handleOpenPrinterSetup}
+            title="Open Printers & Queue status"
+          >
+            <Printer size={12} />
+            <span>{headerPrinterStatus.label}</span>
+          </button>
+
           {settings?.gstEnabled && settings?.gstMode !== GST_MODES.NONE ? (
             <span className="badge badge-silver" style={{ fontSize: '0.7rem' }}>
-              GST Active ({settings.gstMode === GST_MODES.IGST
+              GST ({settings.gstMode === GST_MODES.IGST
                 ? `IGST ${settings.igstRatePercent}%`
                 : `CGST ${settings.cgstRatePercent}% + SGST ${settings.sgstRatePercent}%`})
             </span>
@@ -535,6 +929,9 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
             onClick={handleOpenPrinterSetup}
           >
             <Printer size={13} /> Printers
+            {Number(printQueueState?.pendingCount || 0) > 0
+              ? ` (${printQueueState.pendingCount})`
+              : ''}
           </button>
         </nav>
       </header>
@@ -569,10 +966,11 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                 <div className="search-input-wrap" style={{ flex: 1, maxWidth: 'none' }}>
                   <Search size={15} className="search-input-wrap__icon" />
                   <input
+                    ref={searchInputRef}
                     id="takeaway-product-search"
                     type="search"
                     className="input-field search-input-wrap__input"
-                    placeholder="Type Product ID (e.g. 001 or 1) + Enter, or dish name..."
+                    placeholder="F2 / Type ID (001 or 1) + Enter, or dish name..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onKeyDown={handleQuickEnterAdd}
@@ -580,24 +978,35 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                 </div>
               </div>
 
-              <div className="takeaway-cat-pills" role="tablist" aria-label="Product Categories">
+              <div className="takeaway-cat-bar">
+                <div className="takeaway-cat-pills" role="tablist" aria-label="Product Categories">
+                  <button
+                    type="button"
+                    className={`filter-pill ${selectedCategory === 'ALL' ? 'filter-pill--active' : ''}`}
+                    onClick={() => setSelectedCategory('ALL')}
+                  >
+                    All ({indexedProducts.length})
+                  </button>
+                  {categories.map((cat) => (
+                    <button
+                      key={cat._id}
+                      type="button"
+                      className={`filter-pill ${selectedCategory === cat._id ? 'filter-pill--active' : ''}`}
+                      onClick={() => setSelectedCategory(cat._id)}
+                    >
+                      {cat.name}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
-                  className={`filter-pill ${selectedCategory === 'ALL' ? 'filter-pill--active' : ''}`}
-                  onClick={() => setSelectedCategory('ALL')}
+                  id="takeaway-add-category-btn"
+                  className="btn btn-outline btn-sm takeaway-add-cat-btn"
+                  onClick={handleOpenAddCategoryModal}
+                  title="Add a new Product Category"
                 >
-                  All ({sortedProducts.length})
+                  <Plus size={13} /> Add Category
                 </button>
-                {categories.map((cat) => (
-                  <button
-                    key={cat._id}
-                    type="button"
-                    className={`filter-pill ${selectedCategory === cat._id ? 'filter-pill--active' : ''}`}
-                    onClick={() => setSelectedCategory(cat._id)}
-                  >
-                    {cat.name}
-                  </button>
-                ))}
               </div>
 
               <div className="takeaway-product-grid">
@@ -606,154 +1015,162 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                     No matching products found. Add products or clear the search filter.
                   </div>
                 ) : (
-                  filteredProducts.map((product) => {
-                    const code = formatProductCode(product);
-                    const inCart = cartByProductId.get(product._id);
-                    const isUnavail = product.availability === AVAILABILITY.UNAVAILABLE;
-                    const rate = effectiveUnitPrice(product);
-                    const thumb = product.imageUrl
-                      ? resolveImageUrl(product.imageUrl, API_BASE_URL)
-                      : '';
-                    return (
-                      <div
-                        key={product._id}
-                        className={`takeaway-product-card ${isUnavail ? 'takeaway-product-card--unavail' : ''} ${inCart ? 'takeaway-product-card--selected' : ''}`}
-                      >
-                        <div className="takeaway-product-card__top">
-                          <span className="takeaway-id-pill">ID {code}</span>
-                          {isUnavail ? (
-                            <span className="badge badge-unavailable" style={{ fontSize: '0.64rem', padding: '0.1rem 0.4rem' }}>
-                              Out
-                            </span>
-                          ) : product.availability === AVAILABILITY.LIMITED ? (
-                            <span className="badge badge-limited" style={{ fontSize: '0.64rem', padding: '0.1rem 0.4rem' }}>
-                              Limited
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <div
-                          className="takeaway-product-card__body"
-                          onClick={() => !isUnavail && addToCart(product, 1)}
-                          role="button"
-                          tabIndex={isUnavail ? -1 : 0}
-                          onKeyDown={(e) => {
-                            if (!isUnavail && (e.key === 'Enter' || e.key === ' ')) {
-                              e.preventDefault();
-                              addToCart(product, 1);
-                            }
-                          }}
-                        >
-                          {thumb ? (
-                            <img
-                              src={thumb}
-                              alt={product.productName}
-                              className="takeaway-product-card__img"
-                              loading="lazy"
-                            />
-                          ) : null}
-                          <div className="takeaway-product-card__title">{product.productName}</div>
-                          <div className="takeaway-product-card__meta">
-                            <span>{product.categoryId?.name || 'Menu'}</span>
-                            <strong>{formatCurrency(rate)}</strong>
-                          </div>
-                        </div>
-
-                        <div className="takeaway-product-card__actions">
-                          {inCart ? (
-                            <div className="takeaway-qty-stepper">
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm takeaway-qty-btn"
-                                onClick={() => setItemQty(product._id, inCart.quantity - 1)}
-                                aria-label={`Decrease quantity for ${product.productName}`}
-                              >
-                                <Minus size={13} />
-                              </button>
-                              <span className="takeaway-qty-val">{inCart.quantity}</span>
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm takeaway-qty-btn"
-                                disabled={isUnavail}
-                                onClick={() => addToCart(product, 1)}
-                                aria-label={`Increase quantity for ${product.productName}`}
-                              >
-                                <Plus size={13} />
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              style={{ width: '100%' }}
-                              disabled={isUnavail}
-                              onClick={() => addToCart(product, 1)}
-                            >
-                              <Plus size={13} /> Add
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
+                  filteredProducts.map((product) => (
+                    <TakeawayProductTile
+                      key={product._id}
+                      product={product}
+                      qtyInCart={qtyByProductId.get(product._id) || 0}
+                      onAdd={addToCart}
+                      onDec={setItemQty}
+                    />
+                  ))
                 )}
               </div>
             </div>
 
-            {/* RIGHT: CURRENT BILL CART & CHECKOUT */}
+            {/* RIGHT: SIMPLIFIED CART TABLE, PAYMENT & INSTANT CHECKOUT */}
             <aside className="takeaway-cart-col" aria-label="Current Takeaway Bill">
-              {lastBillBanner?.bill ? (
+              {latestBannerSummary ? (
                 <div
                   className={`takeaway-last-bill-banner ${
-                    lastBillBanner.printOk === false
+                    latestBannerSummary.isErr
                       ? 'takeaway-last-bill-banner--err'
                       : 'takeaway-last-bill-banner--ok'
                   }`}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                    <strong>
-                      {lastBillBanner.printOk === false
-                        ? `Print Warning (${lastBillBanner.bill.billNumber || lastBillBanner.bill.orderCode})`
-                        : `Saved ${lastBillBanner.bill.billNumber || lastBillBanner.bill.orderCode} (${formatCurrency(lastBillBanner.bill.totalAmount)})`}
-                    </strong>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <strong>
+                        {latestBannerSummary.bill.billNumber || latestBannerSummary.bill.orderCode} •{' '}
+                        {formatCurrency(latestBannerSummary.bill.totalAmount)}
+                      </strong>
+                      <span className={`badge ${latestBannerSummary.badge.cls}`} style={{ fontSize: '0.66rem', padding: '0.08rem 0.4rem' }}>
+                        {latestBannerSummary.badge.label}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       style={{ padding: '0.1rem 0.3rem' }}
-                      onClick={() => setLastBillBanner(null)}
+                      onClick={() => setLastSubmittedBill(null)}
                       aria-label="Dismiss status banner"
                     >
                       <X size={13} />
                     </button>
                   </div>
-                  {lastBillBanner.printError ? (
-                    <div style={{ fontSize: '0.74rem', marginTop: 3 }}>{lastBillBanner.printError}</div>
+                  {latestBannerSummary.message ? (
+                    <div style={{ fontSize: '0.73rem', marginTop: 3 }}>{latestBannerSummary.message}</div>
                   ) : null}
-                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                    {latestBannerSummary.isErr ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => handleRetryExistingBillPrint(latestBannerSummary.bill)}
+                      >
+                        <RefreshCw size={12} /> Retry Print
+                      </button>
+                    ) : null}
                     <button
                       type="button"
-                      className="btn btn-primary btn-sm"
+                      className="btn btn-outline btn-sm"
                       onClick={() => {
-                        setReceiptPrintError(lastBillBanner.printError || '');
-                        setActiveReceiptBill(lastBillBanner.bill);
+                        setReceiptPrintError(latestBannerSummary.message || '');
+                        setActiveReceiptBill(latestBannerSummary.bill);
                       }}
                     >
-                      <Printer size={12} /> {lastBillBanner.printOk === false ? 'Retry Print' : 'View / Reprint'}
+                      <Receipt size={12} /> Receipt
                     </button>
                   </div>
                 </div>
               ) : null}
 
+              {/* Straightforward Billing Table: Product | Qty | Rate | Amount | Action */}
+              <div className="takeaway-cart-table-wrap">
+                {cart.length === 0 ? (
+                  <div className="takeaway-empty-box" style={{ minHeight: 132 }}>
+                    Cart empty. Click any dish or press F2 → ID + Enter to add items cleanly.
+                  </div>
+                ) : (
+                  <table className="takeaway-cart-table">
+                    <thead>
+                      <tr>
+                        <th>Product</th>
+                        <th className="num">Qty</th>
+                        <th className="num">Rate</th>
+                        <th className="num">Amount</th>
+                        <th className="act">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cart.map((item, idx) => {
+                        const lineTotal = fromPaise(toPaise(item.unitPrice) * item.quantity);
+                        const isLast = idx === cart.length - 1;
+                        return (
+                          <tr key={item.productId}>
+                            <td className="prod-cell">
+                              <div className="prod-cell__name">
+                                <code>{item.productNumberCode}</code> {item.productName}
+                              </div>
+                            </td>
+                            <td className="num">
+                              <div className="takeaway-table-qty">
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm takeaway-qty-btn"
+                                  onClick={() => setItemQty(item.productId, item.quantity - 1)}
+                                  aria-label={`Decrease ${item.productName}`}
+                                >
+                                  <Minus size={11} />
+                                </button>
+                                <input
+                                  ref={isLast ? latestQtyInputRef : null}
+                                  type="number"
+                                  min="1"
+                                  max="999"
+                                  className="input-field takeaway-qty-input"
+                                  value={item.quantity}
+                                  onChange={(e) => setItemQty(item.productId, e.target.value)}
+                                  aria-label={`Quantity for ${item.productName}`}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm takeaway-qty-btn"
+                                  onClick={() => setItemQty(item.productId, item.quantity + 1)}
+                                  aria-label={`Increase ${item.productName}`}
+                                >
+                                  <Plus size={11} />
+                                </button>
+                              </div>
+                            </td>
+                            <td className="num muted">{formatCurrency(item.unitPrice)}</td>
+                            <td className="num amt">{formatCurrency(lineTotal)}</td>
+                            <td className="act">
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm takeaway-remove-btn"
+                                onClick={() => setItemQty(item.productId, 0)}
+                                aria-label={`Remove ${item.productName}`}
+                                title="Remove item"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
               <div className="takeaway-customer-box">
-                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  Customer Details (Optional)
-                </div>
                 <div className="takeaway-customer-inputs">
                   <input
                     type="text"
                     className="input-field"
-                    style={{ padding: '0.38rem 0.6rem', fontSize: '0.8rem' }}
-                    placeholder="Customer Name"
+                    style={{ padding: '0.34rem 0.55rem', fontSize: '0.78rem' }}
+                    placeholder="Customer Name (Optional)"
                     maxLength={80}
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
@@ -761,8 +1178,8 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                   <input
                     type="tel"
                     className="input-field"
-                    style={{ padding: '0.38rem 0.6rem', fontSize: '0.8rem' }}
-                    placeholder="Mobile (+91 optional)"
+                    style={{ padding: '0.34rem 0.55rem', fontSize: '0.78rem' }}
+                    placeholder="Mobile (Optional)"
                     maxLength={20}
                     value={customerMobile}
                     onChange={(e) => setCustomerMobile(e.target.value)}
@@ -770,75 +1187,10 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                 </div>
               </div>
 
-              <div className="takeaway-cart-list">
-                {cart.length === 0 ? (
-                  <div className="takeaway-empty-box" style={{ minHeight: 140 }}>
-                    No items in bill yet. Click any product or enter ID &amp; press Enter.
-                  </div>
-                ) : (
-                  cart.map((item) => {
-                    const lineTotal = fromPaise(toPaise(item.unitPrice) * item.quantity);
-                    return (
-                      <div key={item.productId} className="takeaway-cart-row">
-                        <div className="takeaway-cart-row__info">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                            <code style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--brand-navy)' }}>
-                              {item.productNumberCode}
-                            </code>
-                            <strong style={{ fontSize: '0.83rem', color: 'var(--brand-navy)' }}>
-                              {item.productName}
-                            </strong>
-                          </div>
-                          <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)' }}>
-                            {formatCurrency(item.unitPrice)} × {item.quantity} = <strong>{formatCurrency(lineTotal)}</strong>
-                          </div>
-                        </div>
-
-                        <div className="takeaway-cart-row__controls">
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm takeaway-qty-btn"
-                            onClick={() => setItemQty(item.productId, item.quantity - 1)}
-                            aria-label={`Decrease ${item.productName}`}
-                          >
-                            <Minus size={12} />
-                          </button>
-                          <input
-                            type="number"
-                            min="1"
-                            max="999"
-                            className="input-field takeaway-qty-input"
-                            value={item.quantity}
-                            onChange={(e) => setItemQty(item.productId, e.target.value)}
-                            aria-label={`Quantity for ${item.productName}`}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm takeaway-qty-btn"
-                            onClick={() => setItemQty(item.productId, item.quantity + 1)}
-                            aria-label={`Increase ${item.productName}`}
-                          >
-                            <Plus size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ color: '#b91c1c', padding: '0.25rem' }}
-                            onClick={() => setItemQty(item.productId, 0)}
-                            aria-label={`Remove ${item.productName}`}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-
+              {/* Order Summary */}
               <div className="takeaway-totals-box">
                 <div className="takeaway-totals-row">
-                  <span>Items ({cartSummary.itemCount}) Subtotal</span>
+                  <span>Items ({cartSummary.itemCount}) • Subtotal</span>
                   <strong>{formatCurrency(cartSummary.subtotalAmount)}</strong>
                 </div>
 
@@ -877,19 +1229,57 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                   <span>{formatCurrency(cartSummary.grandTotalAmount)}</span>
                 </div>
 
+                {/* Clear Cash & UPI Payment Selector */}
                 <div className="takeaway-pay-methods" role="group" aria-label="Payment Method">
-                  {[PAYMENT_METHODS.CASH, PAYMENT_METHODS.UPI].map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={`btn btn-sm ${paymentMethod === m ? 'btn-primary' : 'btn-outline'}`}
-                      style={{ flex: 1 }}
-                      onClick={() => setPaymentMethod(m)}
-                    >
-                      {m}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    className={`takeaway-pay-btn ${paymentMethod === PAYMENT_METHODS.CASH ? 'takeaway-pay-btn--active' : ''}`}
+                    onClick={() => setPaymentMethod(PAYMENT_METHODS.CASH)}
+                    aria-pressed={paymentMethod === PAYMENT_METHODS.CASH}
+                  >
+                    <Banknote size={15} />
+                    <span>CASH {paymentMethod === PAYMENT_METHODS.CASH ? '✓' : ''}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`takeaway-pay-btn ${paymentMethod === PAYMENT_METHODS.UPI ? 'takeaway-pay-btn--active' : ''}`}
+                    onClick={() => setPaymentMethod(PAYMENT_METHODS.UPI)}
+                    aria-pressed={paymentMethod === PAYMENT_METHODS.UPI}
+                  >
+                    <QrCode size={15} />
+                    <span>UPI {paymentMethod === PAYMENT_METHODS.UPI ? '✓' : ''}</span>
+                  </button>
                 </div>
+
+                {paymentMethod === PAYMENT_METHODS.UPI ? (
+                  <div className="takeaway-upi-panel">
+                    {upiQrConfig.customImg ? (
+                      <img
+                        src={upiQrConfig.customImg}
+                        alt="Store UPI QR"
+                        className="takeaway-upi-panel__qr"
+                      />
+                    ) : upiQrConfig.uri ? (
+                      <QrCodeDisplay value={upiQrConfig.uri} size={86} alt="Takeaway UPI QR" />
+                    ) : null}
+                    <div className="takeaway-upi-panel__info">
+                      <strong>UPI Payment Selected</strong>
+                      <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)' }}>
+                        {upiQrConfig.upiId
+                          ? `UPI ID: ${upiQrConfig.upiId}`
+                          : 'Configure UPI ID/QR in Settings if needed.'}
+                      </div>
+                      <div style={{ fontSize: '0.71rem', color: '#92400e', fontWeight: 600 }}>
+                        Verify customer transfer before marking Paid.
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="takeaway-cash-hint">
+                    <span>Selected Payment: <strong>CASH</strong></span>
+                    <span className="takeaway-kbd-hint">Ctrl+Enter: Pay &amp; Print • F4: Qty</span>
+                  </div>
+                )}
 
                 <div className="takeaway-checkout-actions">
                   <button
@@ -916,7 +1306,11 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                     onClick={() => handleCreateBill({ markAsPaid: true, shouldPrint: true })}
                   >
                     <Printer size={15} />
-                    {submitting ? 'Generating...' : 'Pay & Print Bill'}
+                    {submitting
+                      ? 'Saving Bill...'
+                      : printerConfig?.autoPrintOnBill === false && isElectronDesktop
+                        ? `Complete Bill (${paymentMethod})`
+                        : `Complete & Print (${paymentMethod})`}
                   </button>
                 </div>
               </div>
@@ -992,7 +1386,7 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                           <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
                             Prints: {Number(bill.printCount || 0)}
                             {bill.lastPrintStatus === 'FAILED' ? (
-                              <span style={{ color: '#b91c1c', marginLeft: 4 }}>• Print Failed</span>
+                              <span style={{ color: '#b91c1c', marginLeft: 4 }}>• Print Issue</span>
                             ) : null}
                           </div>
                         </td>
@@ -1049,6 +1443,13 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                             <button
                               type="button"
                               className="btn btn-outline btn-sm"
+                              onClick={() => handleRetryExistingBillPrint(bill)}
+                            >
+                              <Printer size={13} /> Reprint
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
                               onClick={() => {
                                 setReceiptPrintError(
                                   bill.lastPrintStatus === 'FAILED' ? bill.lastPrintError || '' : ''
@@ -1056,7 +1457,7 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                                 setActiveReceiptBill(bill);
                               }}
                             >
-                              <Receipt size={13} /> View / Print
+                              <Receipt size={13} /> View
                             </button>
                           </div>
                         </td>
@@ -1074,12 +1475,12 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <div>
                 <h3 style={{ margin: 0, color: 'var(--brand-navy)', fontSize: '1rem' }}>
-                  Windows Thermal Printer Setup
+                  Windows Thermal Printers &amp; Spooler Queue
                 </h3>
                 <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                   {isElectronDesktop
-                    ? 'Select the default thermal printer and paper width (58mm / 80mm) for silent POS printing.'
-                    : 'Running in Web Browser preview mode: paper size works for receipt layout, and silent Windows thermal printing runs when opened inside the Admin Desktop EXE.'}
+                    ? 'Live Windows Spooler telemetry checks real hardware offline/error status and processes receipts in strict FIFO order without blocking Takeaway billing.'
+                    : 'Running in Web Browser preview mode: paper size applies to receipt layout, while background Windows Spooler queueing runs in the Desktop EXE.'}
                 </div>
               </div>
               <button
@@ -1088,25 +1489,94 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                 disabled={loadingPrinters}
                 onClick={handleOpenPrinterSetup}
               >
-                <RefreshCw size={13} className={loadingPrinters ? 'spin' : undefined} /> Refresh Printers
+                <RefreshCw size={13} className={loadingPrinters ? 'spin' : undefined} /> Refresh Spooler
               </button>
             </div>
 
-            {isElectronDesktop && systemPrinters.length === 0 ? (
-              <div
-                style={{
-                  padding: '0.75rem',
-                  borderRadius: 'var(--radius-sm)',
-                  background: '#fffbeb',
-                  border: '1px solid #fde68a',
-                  color: '#92400e',
-                  fontSize: '0.82rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                }}
-              >
-                <AlertTriangle size={16} /> No Windows printers found right now. Connect your USB/Bluetooth thermal printer and click Refresh Printers.
+            {isElectronDesktop && systemPrinters.length > 0 ? (
+              <div className="data-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Printer Name</th>
+                      <th>Port</th>
+                      <th>Spooler Status</th>
+                      <th>Queue Jobs</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {systemPrinters.map((pr) => {
+                      const isSelected = printerDraft.printerName === pr.name;
+                      return (
+                        <tr key={pr.name}>
+                          <td>
+                            <strong>{pr.displayName || pr.name}</strong>
+                            {pr.likelyThermal ? (
+                              <span className="badge badge-navy" style={{ marginLeft: 6, fontSize: '0.64rem' }}>
+                                Thermal
+                              </span>
+                            ) : pr.isVirtual ? (
+                              <span className="badge badge-silver" style={{ marginLeft: 6, fontSize: '0.64rem' }}>
+                                Virtual
+                              </span>
+                            ) : null}
+                          </td>
+                          <td style={{ fontSize: '0.78rem' }}><code>{pr.portName || '—'}</code></td>
+                          <td>
+                            <span
+                              className={`badge ${
+                                pr.isOffline || pr.hasError || pr.isPaused
+                                  ? 'badge-unavailable'
+                                  : 'badge-available'
+                              }`}
+                            >
+                              {pr.statusLabel}
+                            </span>
+                          </td>
+                          <td style={{ fontSize: '0.78rem' }}>
+                            {Number(pr.pendingJobsCount || 0)} total
+                            {Number(pr.stuckErrorJobsCount || 0) > 0 ? (
+                              <span style={{ color: '#b91c1c', fontWeight: 700, marginLeft: 4 }}>
+                                ({pr.stuckErrorJobsCount} stuck/error)
+                              </span>
+                            ) : null}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            <div style={{ display: 'inline-flex', gap: 6 }}>
+                              {Number(pr.stuckErrorJobsCount || 0) > 0 ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm"
+                                  disabled={clearingPrinterName === pr.name}
+                                  onClick={async () => {
+                                    setClearingPrinterName(pr.name);
+                                    try {
+                                      await clearPrinterErrorJobs(pr.name);
+                                    } finally {
+                                      setClearingPrinterName('');
+                                    }
+                                  }}
+                                >
+                                  Clear Stuck Jobs
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-outline'}`}
+                                onClick={() =>
+                                  setPrinterDraft((p) => ({ ...p, printerName: pr.name }))
+                                }
+                              >
+                                {isSelected ? 'Selected' : 'Use Printer'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             ) : null}
 
@@ -1125,12 +1595,12 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                   <option value="">
                     {systemPrinters.length === 1
                       ? `Auto-use only printer (${systemPrinters[0].name})`
-                      : '-- Select Thermal Printer --'}
+                      : '-- Auto-pick ready thermal / Select Printer --'}
                   </option>
                   {systemPrinters.map((pr) => (
                     <option key={pr.name} value={pr.name}>
                       {pr.displayName || pr.name} [{pr.statusLabel}
-                      {pr.likelyThermal ? ' • Thermal Match' : ''}]
+                      {pr.likelyThermal ? ' • Thermal' : ''}]
                     </option>
                   ))}
                 </select>
@@ -1169,11 +1639,11 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                   checked={printerDraft.autoPrintOnBill !== false}
                   onChange={(e) => setPrinterDraft((p) => ({ ...p, autoPrintOnBill: e.target.checked }))}
                 />
-                Print immediately when clicking Pay &amp; Print Bill
+                Auto-queue print immediately on Complete &amp; Print Bill
               </label>
             </div>
 
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -1187,12 +1657,122 @@ export default function TakeawayBillingPanel({ onOpenStaffNameModal }) {
                 disabled={testingPrint}
                 onClick={handleTestPrint}
               >
-                <Printer size={14} /> {testingPrint ? 'Printing Test...' : 'Test Print'}
+                <Printer size={14} /> {testingPrint ? 'Testing Spooler...' : 'Test Print'}
               </button>
+              {perfDisplay?.lastBillSaveMs !== undefined ? (
+                <span style={{ fontSize: '0.73rem', color: 'var(--text-secondary)' }}>
+                  Last Perf: Search {perfDisplay.lastSearchMs ?? 0}ms • Add {perfDisplay.lastAddToCartMs ?? 0}ms •
+                  Bill Save {perfDisplay.lastBillSaveMs ?? 0}ms • Queue Submit {perfDisplay.lastPrintEnqueueMs ?? 0}ms
+                </span>
+              ) : null}
             </div>
+
+            {/* Live Electron FIFO Print Job Queue Log */}
+            {Array.isArray(printQueueState?.jobs) && printQueueState.jobs.length > 0 ? (
+              <div className="data-table-wrap" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Bill</th>
+                      <th>Printer</th>
+                      <th>Status</th>
+                      <th>Time</th>
+                      <th>Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...printQueueState.jobs].reverse().map((job) => {
+                      const badge = formatPrintStateBadge(job.state);
+                      return (
+                        <tr key={job.jobId}>
+                          <td><strong>{job.billNumber || 'Receipt'}</strong></td>
+                          <td style={{ fontSize: '0.76rem' }}>{job.printerName || 'Auto'}</td>
+                          <td><span className={`badge ${badge.cls}`}>{badge.label}</span></td>
+                          <td style={{ fontSize: '0.76rem' }}>{job.durationMs ? `${job.durationMs}ms` : '—'}</td>
+                          <td style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>{job.error || (job.verifiedBySpooler ? 'Spooler verified' : 'Queued')}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>
+
+      {addCatModalOpen ? (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="takeaway-cat-modal-title">
+          <div className="modal-card" style={{ maxWidth: 420 }}>
+            <div className="modal-header">
+              <h3 id="takeaway-cat-modal-title" className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Tags size={17} /> Add Product Category
+              </h3>
+              <button
+                type="button"
+                className="modal-close-btn"
+                disabled={addingCategory}
+                onClick={() => setAddCatModalOpen(false)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitTakeawayCategory}>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                <div>
+                  <label htmlFor="takeaway-new-category-name" className="form-label">
+                    Category Name *
+                  </label>
+                  <input
+                    id="takeaway-new-category-name"
+                    type="text"
+                    className="input-field"
+                    autoFocus
+                    maxLength={CATEGORY_MAX_LENGTH}
+                    disabled={addingCategory}
+                    value={newCategoryName}
+                    onChange={(e) => {
+                      setNewCategoryName(e.target.value);
+                      if (addCategoryError) setAddCategoryError('');
+                    }}
+                    placeholder="e.g. Rice, Grill, Beverages"
+                  />
+                </div>
+                {addCategoryError ? (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: '0.5rem 0.7rem',
+                      borderRadius: 'var(--radius-sm)',
+                      background: '#fef2f2',
+                      border: '1px solid #fecaca',
+                      color: '#b91c1c',
+                      fontSize: '0.82rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {addCategoryError}
+                  </div>
+                ) : null}
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={addingCategory}
+                  onClick={() => setAddCatModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={addingCategory}>
+                  <Plus size={15} /> {addingCategory ? 'Adding...' : 'Add Category'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
 
       <ConfirmDialog
         open={confirmClearOpen}

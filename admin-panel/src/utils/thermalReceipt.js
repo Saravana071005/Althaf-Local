@@ -26,16 +26,18 @@ function formatReceiptDateTime(iso) {
 
 function buildReceiptBaseCss(paperWidthMm = 80) {
   const is58 = Number(paperWidthMm) === 58;
-  const pageMm = is58 ? 58 : 80;
-  const contentMm = is58 ? 54 : 74;
+  // Fit strictly within thermal printhead printable area (58mm->46mm inside 48mm head, 80mm->69mm inside 72.1mm head)
+  const contentMm = is58 ? 46 : 69;
   return `
-    @page { size: ${pageMm}mm auto; margin: 0; }
+    @page { margin: 0; }
     * { box-sizing: border-box; }
+    ::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
     html, body {
       margin: 0;
       padding: 0;
       background: #ffffff;
       color: #000000;
+      overflow-x: hidden;
       font-family: "Segoe UI", Arial, sans-serif;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
@@ -43,94 +45,113 @@ function buildReceiptBaseCss(paperWidthMm = 80) {
     .receipt {
       width: ${contentMm}mm;
       margin: 0 auto;
-      padding: 2.5mm 1.5mm 4mm;
-      font-size: ${is58 ? '9pt' : '9.5pt'};
-      line-height: 1.3;
+      padding: 2mm 0.8mm 3.5mm;
+      font-size: ${is58 ? '8.2pt' : '8.8pt'};
+      line-height: 1.28;
+      font-weight: 500;
+      color: #000000;
+      background: #ffffff;
     }
     .center { text-align: center; }
     .right { text-align: right; }
     .store-name {
-      font-size: ${is58 ? '12.5pt' : '14.5pt'};
+      font-size: ${is58 ? '12pt' : '14pt'};
       font-weight: 800;
-      letter-spacing: 0.4px;
+      letter-spacing: 0.3px;
       text-transform: uppercase;
       line-height: 1.15;
     }
     .store-phone {
-      font-size: ${is58 ? '8.5pt' : '9pt'};
-      font-weight: 600;
+      font-size: ${is58 ? '8.2pt' : '8.8pt'};
+      font-weight: 700;
       margin-top: 2px;
     }
     .store-address {
-      font-size: ${is58 ? '7.2pt' : '7.6pt'};
-      color: #111;
+      font-size: ${is58 ? '7.2pt' : '7.8pt'};
+      color: #000000;
       margin-top: 2px;
       line-height: 1.2;
     }
     .store-gstin {
-      font-size: ${is58 ? '7.5pt' : '8pt'};
-      font-weight: 600;
+      font-size: ${is58 ? '7.4pt' : '8pt'};
+      font-weight: 700;
       margin-top: 2px;
     }
     .divider {
-      border-top: 1px dashed #000;
-      margin: 5px 0;
+      border-top: 1px dashed #000000;
+      margin: 4px 0;
     }
     .divider-solid {
-      border-top: 1px solid #000;
-      margin: 5px 0;
+      border-top: 1.5px solid #000000;
+      margin: 4px 0;
     }
     .meta-row {
       display: flex;
       justify-content: space-between;
-      gap: 6px;
-      font-size: ${is58 ? '8.2pt' : '8.8pt'};
+      gap: 4px;
+      font-size: ${is58 ? '8pt' : '8.5pt'};
       margin: 1.5px 0;
     }
-    .meta-label { font-weight: 600; }
+    .meta-label { font-weight: 700; }
     table.items {
       width: 100%;
       border-collapse: collapse;
       table-layout: fixed;
-      font-size: ${is58 ? '7.8pt' : '8.6pt'};
+      font-size: ${is58 ? '7.6pt' : '8.2pt'};
     }
     table.items th {
       text-align: left;
-      font-weight: 700;
-      padding: 3px 2px;
-      border-bottom: 1px dashed #000;
+      font-weight: 800;
+      padding: 3px 1.5px;
+      border-bottom: 1px dashed #000000;
     }
     table.items td {
-      padding: 3px 2px;
+      padding: 3px 1.5px;
       vertical-align: top;
       word-break: break-word;
+      font-weight: 600;
     }
-    table.items .col-id { width: ${is58 ? '11%' : '11%'}; font-family: Consolas, monospace; font-weight: 700; }
-    table.items .col-name { width: ${is58 ? '41%' : '43%'}; font-weight: 600; }
-    table.items .col-qty { width: ${is58 ? '12%' : '11%'}; text-align: center; }
-    table.items .col-rate { width: ${is58 ? '17%' : '17%'}; text-align: right; }
-    table.items .col-amt { width: ${is58 ? '19%' : '18%'}; text-align: right; font-weight: 700; }
+    table.items th.col-id, table.items td.col-id { width: 12%; font-family: Consolas, monospace; font-weight: 700; }
+    table.items th.col-name, table.items td.col-name { width: 41%; }
+    table.items th.col-qty, table.items td.col-qty { width: 11%; text-align: center; }
+    table.items th.col-rate, table.items td.col-rate { width: 17%; text-align: right; }
+    table.items th.col-amt, table.items td.col-amt { width: 19%; text-align: right; }
+    table.items td.col-amt { font-weight: 800; }
     .sum-row {
       display: flex;
       justify-content: space-between;
-      font-size: ${is58 ? '8.4pt' : '9pt'};
+      font-size: ${is58 ? '8.2pt' : '8.8pt'};
+      font-weight: 600;
       margin: 2px 0;
     }
     .grand-row {
       display: flex;
       justify-content: space-between;
-      font-size: ${is58 ? '11pt' : '12pt'};
+      font-size: ${is58 ? '10.5pt' : '11.5pt'};
       font-weight: 800;
-      padding: 4px 0 2px;
-      border-top: 1px solid #000;
-      border-bottom: 1px solid #000;
+      padding: 4px 0;
+      border-top: 1.5px solid #000000;
+      border-bottom: 1.5px solid #000000;
       margin: 4px 0;
     }
     .footer-note {
       text-align: center;
       font-size: ${is58 ? '8pt' : '8.5pt'};
-      margin-top: 8px;
-      font-weight: 600;
+      margin-top: 6px;
+      font-weight: 700;
+    }
+    @media print {
+      html, body {
+        width: auto !important;
+        height: auto !important;
+        overflow: visible !important;
+      }
+      .receipt {
+        page-break-inside: auto;
+      }
+      table.items tr {
+        page-break-inside: avoid;
+      }
     }
   `;
 }
@@ -317,10 +338,28 @@ export async function printReceiptHtmlWithBridge({
   printerName = '',
   paperWidthMm = 80,
   silent = true,
+  billId = '',
+  billNumber = '',
+  clientPrintKey = '',
+  nonBlocking = false,
 } = {}) {
   const bridge = typeof window !== 'undefined' ? window.__ALTAF_DESKTOP__ : null;
+  if (nonBlocking && bridge && typeof bridge.enqueuePrintJob === 'function') {
+    return bridge.enqueuePrintJob({
+      billId,
+      billNumber,
+      clientPrintKey,
+      html,
+      printerName,
+      paperWidthMm: Number(paperWidthMm) === 58 ? 58 : 80,
+      silent: Boolean(silent),
+    });
+  }
   if (bridge && typeof bridge.printReceiptHtml === 'function') {
     return bridge.printReceiptHtml({
+      billId,
+      billNumber,
+      clientPrintKey,
       html,
       printerName,
       paperWidthMm: Number(paperWidthMm) === 58 ? 58 : 80,

@@ -64,31 +64,71 @@ export const listCategories = asyncHandler(async (req, res) => {
   return sendSuccess(res, formatted);
 });
 
+function normalizeCategoryName(rawName) {
+  return String(rawName || '').trim().replace(/\s+/g, ' ');
+}
+
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildSafeCategorySlug(cleanedName) {
+  const baseSlug = slugify(cleanedName);
+  if (baseSlug) return baseSlug;
+  const hex = Buffer.from(cleanedName.toLowerCase(), 'utf8').toString('hex').slice(0, 24);
+  return `cat-${hex || Date.now().toString(36)}`;
+}
+
+async function findDuplicateCategory({ cleanedName, slug, excludeId = null }) {
+  const query = {
+    $or: [
+      { name: { $regex: new RegExp(`^${escapeRegex(cleanedName)}$`, 'i') } },
+      { slug },
+    ],
+  };
+  if (excludeId) {
+    query._id = { $ne: excludeId };
+  }
+  return Category.findOne(query).select('_id name').lean();
+}
+
 export const createCategory = asyncHandler(async (req, res) => {
   const { name, sortOrder } = req.body || {};
-  const cleaned = String(name || '').trim();
+  const cleaned = normalizeCategoryName(name);
   if (!cleaned) {
     return sendError(res, 'Category name is required.', 400);
   }
+  if (cleaned.length > 80) {
+    return sendError(res, 'Category name must be 80 characters or fewer.', 400);
+  }
+  if (!/[\p{L}\p{N}]/u.test(cleaned)) {
+    return sendError(res, 'Category name must include letters or numbers.', 400);
+  }
 
-  const slug = slugify(cleaned);
+  const slug = buildSafeCategorySlug(cleaned);
   const [existing, totalCats] = await Promise.all([
-    Category.findOne({ $or: [{ name: cleaned }, { slug }] })
-      .select('_id')
-      .lean(),
+    findDuplicateCategory({ cleanedName: cleaned, slug }),
     Category.countDocuments(),
   ]);
   if (existing) {
-    return sendError(res, 'A category with this name already exists.', 409);
+    return sendError(res, `Category "${existing.name}" already exists.`, 409);
   }
 
   const order = Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : totalCats + 1;
-  const created = await Category.create({
-    name: cleaned,
-    slug,
-    sortOrder: order,
-    isActive: true,
-  });
+  let created;
+  try {
+    created = await Category.create({
+      name: cleaned,
+      slug,
+      sortOrder: order,
+      isActive: true,
+    });
+  } catch (err) {
+    if (err?.code === 11000) {
+      return sendError(res, 'A category with this name already exists.', 409);
+    }
+    throw err;
+  }
 
   const category = formatCategory(created, { total: 0, available: 0 });
   recordAuditLogAsync({
@@ -119,19 +159,24 @@ export const updateCategory = asyncHandler(async (req, res) => {
   }
 
   if (name !== undefined) {
-    const cleaned = String(name).trim();
+    const cleaned = normalizeCategoryName(name);
     if (!cleaned) {
       return sendError(res, 'Category name cannot be empty.', 400);
     }
-    const slug = slugify(cleaned);
-    const dup = await Category.findOne({
-      _id: { $ne: existing._id },
-      $or: [{ name: cleaned }, { slug }],
-    })
-      .select('_id')
-      .lean();
+    if (cleaned.length > 80) {
+      return sendError(res, 'Category name must be 80 characters or fewer.', 400);
+    }
+    if (!/[\p{L}\p{N}]/u.test(cleaned)) {
+      return sendError(res, 'Category name must include letters or numbers.', 400);
+    }
+    const slug = buildSafeCategorySlug(cleaned);
+    const dup = await findDuplicateCategory({
+      cleanedName: cleaned,
+      slug,
+      excludeId: existing._id,
+    });
     if (dup) {
-      return sendError(res, 'Another category already uses this name.', 409);
+      return sendError(res, `Another category ("${dup.name}") already uses this name.`, 409);
     }
     existing.name = cleaned;
     existing.slug = slug;
@@ -144,7 +189,14 @@ export const updateCategory = asyncHandler(async (req, res) => {
     existing.isActive = Boolean(isActive);
   }
 
-  await existing.save();
+  try {
+    await existing.save();
+  } catch (err) {
+    if (err?.code === 11000) {
+      return sendError(res, 'Another category already uses this name.', 409);
+    }
+    throw err;
+  }
   const category = formatCategory(existing);
 
   recordAuditLogAsync({
