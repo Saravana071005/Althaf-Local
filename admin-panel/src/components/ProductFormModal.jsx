@@ -111,7 +111,6 @@ export default function ProductFormModal({
     e.preventDefault();
     setErrorMsg('');
     if (!productName.trim()) return setErrorMsg('Product name is required.');
-    if (!description.trim()) return setErrorMsg('Description is required.');
     if (!categoryId) return setErrorMsg('Please select a category.');
     const parsedPrice = Number(price);
     if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
@@ -186,22 +185,9 @@ export default function ProductFormModal({
           <div>
             <span className="form-label">1. Product Image (Upload / Preview / Replace / Remove)</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
-              <div
-                style={{
-                  width: 104,
-                  height: 78,
-                  borderRadius: 10,
-                  overflow: 'hidden',
-                  border: '1px solid var(--border-strong)',
-                  background: 'var(--bg-primary)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                }}
-              >
+              <div className="product-form-preview-box">
                 {previewUrl ? (
-                  <img src={previewUrl} alt="Preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  <img src={previewUrl} alt="Preview" className="product-form-preview-img" />
                 ) : (
                   <ImageIcon size={22} color="#64748B" />
                 )}
@@ -436,14 +422,14 @@ export default function ProductFormModal({
 
           {/* 7. Description */}
           <div>
-            <label htmlFor="pf-desc" className="form-label">7. Product Description *</label>
+            <label htmlFor="pf-desc" className="form-label">7. Product Description (Optional)</label>
             <textarea
               id="pf-desc"
               rows={2}
               className="textarea-field"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Describe ingredients, portion size, spice profile..."
+              placeholder="Optional — describe ingredients, portion size, spice profile..."
             />
           </div>
         </div>

@@ -330,7 +330,15 @@ export default function CategoriesPage() {
                               <img
                                 src={resolveImageUrl(prod.imageUrl, API_BASE_URL)}
                                 alt={prod.productName}
-                                style={{ width: 26, height: 22, borderRadius: 4, objectFit: 'cover', flexShrink: 0 }}
+                                style={{
+                                  width: 32,
+                                  height: 28,
+                                  borderRadius: 4,
+                                  objectFit: 'contain',
+                                  objectPosition: 'center',
+                                  background: '#f8fafc',
+                                  flexShrink: 0,
+                                }}
                               />
                             ) : null}
                             <span style={{ fontWeight: 600, color: 'var(--brand-navy)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

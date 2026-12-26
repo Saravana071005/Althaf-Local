@@ -631,8 +631,10 @@
 
 .product-thumb-box {
   position: relative;
-  width: 60px;
-  height: 48px;
+  width: 72px;
+  min-height: 52px;
+  max-height: 96px;
+  padding: 3px;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--border-default);
@@ -643,9 +645,82 @@
   flex-shrink: 0;
 }
 
+.product-thumb-box--card {
+  width: 88px;
+  min-height: 60px;
+  max-height: 116px;
+}
+
+.product-thumb-img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 88px;
+  object-fit: contain;
+  object-position: center;
+  border-radius: 5px;
+}
+
+.product-thumb-box--card .product-thumb-img {
+  max-height: 108px;
+}
+
+.product-form-preview-box {
+  min-width: 104px;
+  max-width: 180px;
+  min-height: 78px;
+  max-height: 160px;
+  padding: 4px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.product-form-preview-img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 150px;
+  object-fit: contain;
+  object-position: center;
+  border-radius: 6px;
+}
+
+.product-quick-img-box {
+  width: 100%;
+  min-height: 140px;
+  max-height: 280px;
+  padding: 6px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.product-quick-img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 266px;
+  object-fit: contain;
+  object-position: center;
+  border-radius: 8px;
+}
+
 .product-thumb-trigger {
   position: relative;
-  padding: 0;
+  padding: 3px;
   cursor: pointer;
   transition: transform 0.14s ease, border-color 0.14s ease;
 }
@@ -1753,6 +1828,7 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  height: 100%;
   gap: 0.45rem;
   padding: 0.6rem;
   border: 1px solid var(--border-default);
@@ -1796,17 +1872,34 @@
 
 .takeaway-product-card__body {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: 0.35rem;
   cursor: pointer;
 }
 
-.takeaway-product-card__img {
+.takeaway-product-card__img-wrap {
   width: 100%;
-  height: 76px;
-  object-fit: cover;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 6px;
-  background: #f1f5f9;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  padding: 4px;
+  overflow: hidden;
+  margin-bottom: auto;
+}
+
+.takeaway-product-card__img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 180px;
+  object-fit: contain;
+  object-position: center;
+  border-radius: 4px;
 }
 
 .takeaway-product-card__title {

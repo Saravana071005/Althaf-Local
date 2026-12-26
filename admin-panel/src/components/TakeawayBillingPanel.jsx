@@ -121,13 +121,15 @@ const TakeawayProductTile = memo(function TakeawayProductTile({
         }}
       >
         {product._thumb ? (
-          <img
-            src={product._thumb}
-            alt={product.productName}
-            className="takeaway-product-card__img"
-            loading="lazy"
-            decoding="async"
-          />
+          <div className="takeaway-product-card__img-wrap">
+            <img
+              src={product._thumb}
+              alt={product.productName}
+              className="takeaway-product-card__img"
+              loading="lazy"
+              decoding="async"
+            />
+          </div>
         ) : null}
         <div className="takeaway-product-card__title">{product.productName}</div>
         <div className="takeaway-product-card__meta">

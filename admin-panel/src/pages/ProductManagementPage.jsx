@@ -153,21 +153,9 @@ function ProductImageQuickModal({ product, onSave, onClose }) {
             </div>
           ) : null}
 
-          <div
-            style={{
-              width: '100%',
-              aspectRatio: '16 / 10',
-              borderRadius: 12,
-              overflow: 'hidden',
-              border: '1px solid var(--border-strong)',
-              background: 'var(--bg-primary)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
+          <div className="product-quick-img-box">
             {previewUrl ? (
-              <img src={previewUrl} alt={product.productName} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              <img src={previewUrl} alt={product.productName} className="product-quick-img" />
             ) : (
               <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.84rem' }}>
                 <ImageIcon size={32} style={{ opacity: 0.6, marginBottom: 6 }} />
@@ -975,7 +963,7 @@ export default function ProductManagementPage() {
                                   src={thumb}
                                   alt={product.productName}
                                   loading="lazy"
-                                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                  className="product-thumb-img"
                                 />
                               ) : (
                                 <ImageIcon size={18} color="#64748B" />
@@ -1169,7 +1157,7 @@ export default function ProductManagementPage() {
                     />
                     <button
                       type="button"
-                      className="product-thumb-box product-thumb-trigger"
+                      className="product-thumb-box product-thumb-box--card product-thumb-trigger"
                       onClick={() => setQuickImageProduct(product)}
                       aria-label={`Edit image for ${product.productName}`}
                     >
@@ -1178,7 +1166,7 @@ export default function ProductManagementPage() {
                           src={thumb}
                           alt={product.productName}
                           loading="lazy"
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          className="product-thumb-img"
                         />
                       ) : (
                         <ImageIcon size={18} color="#64748B" />

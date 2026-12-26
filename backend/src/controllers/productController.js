@@ -197,9 +197,6 @@ export const createProduct = asyncHandler(async (req, res) => {
   if (!String(productName || '').trim()) {
     return sendError(res, 'Product name is required.', 400);
   }
-  if (!String(description || '').trim()) {
-    return sendError(res, 'Product description is required.', 400);
-  }
   if (!mongoose.Types.ObjectId.isValid(String(categoryId || ''))) {
     return sendError(res, 'Valid categoryId is required.', 400);
   }
@@ -259,7 +256,7 @@ export const createProduct = asyncHandler(async (req, res) => {
       productNumber: numAlloc.productNumber,
       productNumberCode: numAlloc.productNumberCode,
       productName: String(productName).trim(),
-      description: String(description).trim(),
+      description: String(description || '').trim(),
       categoryId: cat._id,
       price: parsedPrice,
       stockQuantity: parsedStock,
@@ -317,8 +314,7 @@ export const updateProduct = asyncHandler(async (req, res) => {
   }
 
   if (description !== undefined) {
-    if (!String(description).trim()) return sendError(res, 'Description cannot be empty.', 400);
-    existing.description = String(description).trim();
+    existing.description = description === null ? '' : String(description).trim();
   }
 
   let nextCategoryObj = existing.categoryId;
