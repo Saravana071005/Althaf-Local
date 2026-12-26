@@ -24,6 +24,7 @@ import {
   LayoutGrid,
   ChevronDown,
   UserCheck,
+  QrCode,
   X,
 } from 'lucide-react';
 import {
@@ -44,6 +45,7 @@ const PRIMARY_TOP_TABS = [
   { to: '/products', label: 'Products', title: 'Products', icon: UtensilsCrossed },
   { to: '/categories', label: 'Categories', title: 'Categories', icon: Tags },
   { to: '/orders', label: 'Orders', title: 'Live Orders', icon: ClipboardList },
+  { to: '/customer-qr', label: 'Customer QR Code', title: 'Customer QR Code', icon: QrCode },
 ];
 
 const SECONDARY_NAV_ITEMS = [

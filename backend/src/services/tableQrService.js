@@ -443,6 +443,12 @@ async function generateOrRotateQrByKind({ tableNumber, kind, actor = null }) {
     if (!tableDoc) {
       throw Object.assign(new Error(`Table 0${tblNum} not found.`), { statusCode: 404 });
     }
+    if (tableDoc.isActive === false) {
+      throw Object.assign(
+        new Error(`Table 0${tblNum} is inactive. Activate the table before generating a QR code.`),
+        { statusCode: 409 }
+      );
+    }
 
     const adminId = actor?.adminId || 'ADMIN';
     const now = new Date();
@@ -530,6 +536,12 @@ async function setQrActivationByKind({ tableNumber, kind, enabled, actor = null 
     const tableDoc = await Table.findOne({ tableNumber: tblNum }).session(session);
     if (!tableDoc) {
       throw Object.assign(new Error(`Table 0${tblNum} not found.`), { statusCode: 404 });
+    }
+    if (Boolean(enabled) && tableDoc.isActive === false) {
+      throw Object.assign(
+        new Error(`Table 0${tblNum} is inactive. Activate the table before enabling a QR code.`),
+        { statusCode: 409 }
+      );
     }
 
     const latestDoc = await Model.findOne({ tableNumber: tblNum })
@@ -653,10 +665,15 @@ async function revokeQrByKind({ tableNumber, kind, actor = null }) {
   });
 }
 
-export async function listQrRecordsForTables({ kind = 'WAITER', baseUrl = '' }) {
+export async function listQrRecordsForTables({
+  kind = 'WAITER',
+  baseUrl = '',
+  onlyActiveTables = false,
+}) {
   const { Model } = getQrMetaByKind(kind);
+  const tableFilter = onlyActiveTables ? { isActive: { $ne: false } } : {};
   const [tables, allTokens] = await Promise.all([
-    Table.find().sort({ tableNumber: 1 }).lean(),
+    Table.find(tableFilter).sort({ tableNumber: 1 }).lean(),
     Model.find().select('+encryptedToken').sort({ tableNumber: 1, version: -1 }).lean(),
   ]);
 
@@ -682,6 +699,8 @@ export async function listQrRecordsForTables({ kind = 'WAITER', baseUrl = '' }) 
 
     return {
       tableNumber: tbl.tableNumber,
+      tableName: tbl.tableName || '',
+      tableActive: tbl.isActive !== false,
       capacity: tbl.capacity,
       qrType: kind,
       status: resolved.status,

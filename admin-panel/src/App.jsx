@@ -13,6 +13,7 @@ const CategoriesPage = lazy(() => import('./pages/CategoriesPage'));
 const LiveOrdersPage = lazy(() => import('./pages/LiveOrdersPage'));
 const KitchenDashboardPage = lazy(() => import('./pages/KitchenDashboardPage'));
 const TableManagementPage = lazy(() => import('./pages/TableManagementPage'));
+const CustomerQrCodePage = lazy(() => import('./pages/CustomerQrCodePage'));
 const BillingPage = lazy(() => import('./pages/BillingPage'));
 const OrderHistoryPage = lazy(() => import('./pages/OrderHistoryPage'));
 const CustomersPage = lazy(() => import('./pages/CustomersPage'));
@@ -107,6 +108,14 @@ function AdminRoutesShell() {
             element={
               <RequireRole allowedRoles={['ADMIN']}>
                 <TableManagementPage />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="customer-qr"
+            element={
+              <RequireRole allowedRoles={['ADMIN']}>
+                <CustomerQrCodePage />
               </RequireRole>
             }
           />

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { History, Search } from 'lucide-react';
 import { normalizeOrderStatus, ORDER_STATUS } from '../../../../shared/constants/orderStatus.js';
-import { formatCurrency, formatOrderDateTime, formatOrderType, formatTableLabel } from '../../../../shared/utils/formatters.js';
+import { formatCurrency, formatOrderDateTime, formatOrderSourceLabel, formatTableLabel, ORDER_SOURCE, resolveOrderSource } from '../../../../shared/utils/formatters.js';
 import EmptyState from '../components/EmptyState';
 import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadges';
 import { useAdmin } from '../context/AdminContext';
@@ -90,7 +90,12 @@ export default function OrderHistoryPage() {
                     </td>
                     <td>
                       <div>{formatTableLabel(ord.tableNumber, ord.orderType)}</div>
-                      <span className="badge badge-silver" style={{ marginTop: 2 }}>{formatOrderType(ord.orderType)}</span>
+                      <span
+                        className={`badge ${resolveOrderSource(ord) === ORDER_SOURCE.CUSTOMER_ONLINE ? 'badge-online' : 'badge-silver'}`}
+                        style={{ marginTop: 2 }}
+                      >
+                        {formatOrderSourceLabel(ord)}
+                      </span>
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>

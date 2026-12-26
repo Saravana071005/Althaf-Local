@@ -130,8 +130,28 @@ export function sanitizeOrderForResponse(doc) {
       couponId: String(copy.appliedCoupon.couponId._id || copy.appliedCoupon.couponId),
     };
   }
+  const rawOrderTypeUpper = String(copy.orderType || '').toUpperCase();
+  const rawOrderSourceUpper = String(copy.orderSource || '').toUpperCase();
+  const isCustomerOnline =
+    copy.submittedByRole === 'CUSTOMER' ||
+    rawOrderSourceUpper === 'CUSTOMER_ONLINE' ||
+    rawOrderTypeUpper === 'ONLINE' ||
+    rawOrderTypeUpper === 'CUSTOMER_ONLINE';
+  copy.orderSource = isCustomerOnline
+    ? 'CUSTOMER_ONLINE'
+    : rawOrderTypeUpper === 'TAKEAWAY'
+      ? 'TAKEAWAY'
+      : 'DINING';
   copy.orderType = normalizeStoredOrderType(copy.orderType);
   copy.orderStatus = normalizeOrderStatus(copy.orderStatus, copy.paymentStatus);
+  copy.paymentReference = String(
+    copy.paymentReference ||
+      copy.transactionId ||
+      copy.upiTransactionId ||
+      copy.razorpayPaymentId ||
+      copy.utrNumber ||
+      ''
+  ).trim();
   copy.submittedAt = copy.submittedAt || copy.createdAt || null;
   copy.adminReceivedAt = copy.adminReceivedAt || null;
   copy.chefReceivedAt = copy.chefReceivedAt || null;

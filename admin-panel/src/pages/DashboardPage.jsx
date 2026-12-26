@@ -36,9 +36,11 @@ import {
   formatCurrency,
   formatOrderDate,
   formatOrderDateTime,
+  formatOrderSourceLabel,
   formatOrderTime,
-  formatOrderType,
   formatTableLabel,
+  ORDER_SOURCE,
+  resolveOrderSource,
 } from '../../../../shared/utils/formatters.js';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
@@ -398,6 +400,7 @@ export default function DashboardPage() {
       orders.map((o) => ({
         ...o,
         orderType: o.orderType === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINING',
+        orderSource: resolveOrderSource(o),
         orderStatus: normalizeOrderStatus(o.orderStatus, o.paymentStatus),
       })),
     [orders]
@@ -424,6 +427,7 @@ export default function DashboardPage() {
     let awaitingAcceptanceOrders = 0;
     let activeKitchenOrders = 0;
     let completedOrders = 0;
+    let onlineOrdersCount = 0;
     let paidOrdersCount = 0;
     let unpaidOrdersCount = 0;
     let paidRevenue = 0;
@@ -432,6 +436,9 @@ export default function DashboardPage() {
     const todayKey = getLocalDateKey(new Date().toISOString());
 
     for (const o of normalizedOrders) {
+      if (o.orderSource === ORDER_SOURCE.CUSTOMER_ONLINE) {
+        onlineOrdersCount += 1;
+      }
       if (o.orderStatus === ORDER_STATUS.NEW || o.orderStatus === ORDER_STATUS.PENDING) {
         awaitingAcceptanceOrders += 1;
       } else if (CHEF_VISIBLE_STATUSES.includes(o.orderStatus)) {
@@ -469,6 +476,7 @@ export default function DashboardPage() {
       awaitingAcceptanceOrders,
       activeOrders: activeKitchenOrders,
       completedOrders,
+      onlineOrdersCount,
       paidOrdersCount,
       unpaidOrdersCount,
       paidRevenue,
@@ -538,13 +546,17 @@ export default function DashboardPage() {
 
       if (q) {
         const tableStr = formatTableLabel(order.tableNumber, order.orderType).toLowerCase();
+        const sourceStr = formatOrderSourceLabel(order).toLowerCase();
         const hit =
           String(order.orderCode || '').toLowerCase().includes(q) ||
+          sourceStr.includes(q) ||
           tableStr.includes(q) ||
           String(order.tableNumber || '').includes(q) ||
           String(order.assignedWaiterId || '').toLowerCase().includes(q) ||
           String(order.assignedWaiterName || '').toLowerCase().includes(q) ||
           String(order.customerName || '').toLowerCase().includes(q) ||
+          String(order.customerMobile || '').toLowerCase().includes(q) ||
+          String(order.paymentReference || '').toLowerCase().includes(q) ||
           String(order.billGroupName || '').toLowerCase().includes(q) ||
           (order.items || []).some((it) => String(it.productName || '').toLowerCase().includes(q));
         if (!hit) return false;
@@ -649,8 +661,18 @@ export default function DashboardPage() {
               className={`home-live-card__pay ${
                 isPaid ? 'home-live-card__pay--paid' : 'home-live-card__pay--unpaid'
               }`}
+              title={
+                order.paymentReference
+                  ? `${isPaid ? 'Paid' : 'Pending'} (${order.paymentMethod || 'CASH'}) • Ref: ${order.paymentReference}`
+                  : undefined
+              }
             >
-              {isPaid ? `Paid (${order.paymentMethod || 'CASH'})` : `Unpaid (${order.paymentMethod || 'CASH'})`}
+              {isPaid ? `Paid (${order.paymentMethod || 'CASH'})` : `Pending (${order.paymentMethod || 'CASH'})`}
+            </span>
+          ) : null}
+          {!isCancelledOrRejected && order.paymentReference ? (
+            <span className="home-live-card__txn" title={`Transaction Ref: ${order.paymentReference}`}>
+              Ref: {order.paymentReference}
             </span>
           ) : null}
         </div>
@@ -771,7 +793,7 @@ export default function DashboardPage() {
                   type="search"
                   className="input-field search-input-wrap__input"
                   style={{ fontSize: '0.74rem', padding: '0.26rem 0.55rem 0.26rem 1.85rem' }}
-                  placeholder="Search Order ID, Table #, Dish..."
+                  placeholder="Search Order #, Online, Table #, Dish..."
                   value={orderSearch}
                   onChange={(e) => setOrderSearch(e.target.value)}
                 />
@@ -855,8 +877,23 @@ export default function DashboardPage() {
                       order.assignedWaiterName && order.assignedWaiterId
                         ? `${order.assignedWaiterName} (${order.assignedWaiterId})`
                         : waiterName;
+                    const customerLabel =
+                      order.customerName && order.customerMobile
+                        ? `${order.customerName} (${order.customerMobile})`
+                        : order.customerName || order.customerMobile || '';
+                    const sourceLabel = formatOrderSourceLabel(order);
+                    const isOnlineSource = order.orderSource === ORDER_SOURCE.CUSTOMER_ONLINE;
                     const metaParts = [];
-                    if (waiterName) metaParts.push(waiterName);
+                    if (isOnlineSource && customerLabel) {
+                      metaParts.push(customerLabel);
+                    } else if (waiterName) {
+                      metaParts.push(waiterName);
+                    } else if (customerLabel) {
+                      metaParts.push(customerLabel);
+                    }
+                    if (isOnlineSource && waiterName) {
+                      metaParts.push(`Waiter: ${waiterName}`);
+                    }
                     metaParts.push(formatOrderTime(order.createdAt));
                     if (order.billGroupName) metaParts.push(order.billGroupName);
                     const metaText = metaParts.join(' • ');
@@ -885,8 +922,12 @@ export default function DashboardPage() {
                         <div className="home-live-card__top">
                           <div className="home-live-card__id-group">
                             <strong className="home-live-card__code">{order.orderCode}</strong>
-                            <span className="home-card-badge home-card-badge--type">
-                              {formatOrderType(order.orderType)}
+                            <span
+                              className={`home-card-badge ${
+                                isOnlineSource ? 'home-card-badge--online' : 'home-card-badge--type'
+                              }`}
+                            >
+                              {sourceLabel}
                             </span>
                             {hasTable ? (
                               <span className="home-card-badge home-card-badge--table">
@@ -1075,6 +1116,7 @@ export default function DashboardPage() {
                 <div className="home-kpi-mini__value">{stats.totalOrders}</div>
                 <div className="home-kpi-mini__sub">
                   {stats.completedOrders} done • {stats.paidOrdersCount} paid
+                  {stats.onlineOrdersCount > 0 ? ` • ${stats.onlineOrdersCount} online` : ''}
                 </div>
               </button>
 

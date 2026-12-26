@@ -21,10 +21,12 @@ import {
 import { PAYMENT_STATUS } from '../../../../shared/constants/payment.js';
 import {
   formatCurrency,
+  formatOrderSourceLabel,
   formatOrderTime,
-  formatOrderType,
   formatRelativeTime,
   formatTableNoBadge,
+  ORDER_SOURCE,
+  resolveOrderSource,
 } from '../../../../shared/utils/formatters.js';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
@@ -55,6 +57,7 @@ export default function LiveOrdersPage() {
       orders.map((order) => ({
         ...order,
         orderType: order.orderType === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINING',
+        orderSource: resolveOrderSource(order),
         orderStatus: normalizeOrderStatus(order.orderStatus, order.paymentStatus),
       })),
     [orders]
@@ -83,14 +86,18 @@ export default function LiveOrdersPage() {
 
       const matchTable =
         tableFilter === 'ALL' ||
-        (tableFilter === 'TAKEAWAY'
-          ? order.orderType === 'TAKEAWAY' || !order.tableNumber
-          : order.tableNumber === Number(tableFilter));
+        (tableFilter === 'CUSTOMER_ONLINE'
+          ? order.orderSource === ORDER_SOURCE.CUSTOMER_ONLINE
+          : tableFilter === 'TAKEAWAY'
+            ? order.orderType === 'TAKEAWAY' || !order.tableNumber
+            : order.tableNumber === Number(tableFilter));
 
       const matchQ =
         !q ||
         order.orderCode.toLowerCase().includes(q) ||
+        formatOrderSourceLabel(order).toLowerCase().includes(q) ||
         formatTableNoBadge(order.tableNumber, order.orderType).toLowerCase().includes(q) ||
+        String(order.paymentReference || '').toLowerCase().includes(q) ||
         (q &&
           (order.customerName?.toLowerCase().includes(q) ||
             order.customerMobile?.toLowerCase().includes(q))) ||
@@ -146,7 +153,7 @@ export default function LiveOrdersPage() {
             <input
               type="search"
               className="input-field search-input-wrap__input"
-              placeholder="Search #orderCode, Table, Dish..."
+              placeholder="Search #orderCode, Customer Online, Table, Dish..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -164,6 +171,7 @@ export default function LiveOrdersPage() {
                 TABLE NO: {String(num).padStart(2, '0')}
               </option>
             ))}
+            <option value="CUSTOMER_ONLINE">Customer Online</option>
             <option value="TAKEAWAY">Takeaway</option>
           </select>
           <span style={{ fontSize: '0.84rem', color: 'var(--color-muted)', fontWeight: 600 }}>
@@ -216,7 +224,15 @@ export default function LiveOrdersPage() {
                       <span className="badge badge-navy" style={{ fontWeight: 800 }}>
                         {formatTableNoBadge(order.tableNumber, order.orderType)}
                       </span>
-                      <span className="badge badge-silver">{formatOrderType(order.orderType)}</span>
+                      <span
+                        className={`badge ${
+                          order.orderSource === ORDER_SOURCE.CUSTOMER_ONLINE
+                            ? 'badge-online'
+                            : 'badge-silver'
+                        }`}
+                      >
+                        {formatOrderSourceLabel(order)}
+                      </span>
                     </div>
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
                       {formatOrderTime(order.createdAt)} ({formatRelativeTime(order.createdAt)})
@@ -275,9 +291,14 @@ export default function LiveOrdersPage() {
                       </span>
                     )}
                   </div>
-                  <div style={{ display: 'flex', gap: '0.4rem' }}>
+                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
                     <span className="badge badge-silver">{order.paymentMethod}</span>
                     <PaymentStatusBadge status={order.paymentStatus} />
+                    {order.paymentReference ? (
+                      <span className="badge badge-silver" title="Transaction Reference">
+                        Ref: {order.paymentReference}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
                 {(Number(order.productOfferDiscountAmount || 0) > 0 ||

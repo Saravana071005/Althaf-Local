@@ -601,7 +601,11 @@ export const revokeWaiterQrCodeForTable = asyncHandler(async (req, res) => {
 
 export const listAdminCustomerQrCodes = asyncHandler(async (req, res) => {
   const diningBaseUrl = await resolveCustomerDiningBaseUrl(req.query?.diningBaseUrl);
-  const qrCodes = await listQrRecordsForTables({ kind: 'CUSTOMER', baseUrl: diningBaseUrl });
+  const qrCodes = await listQrRecordsForTables({
+    kind: 'CUSTOMER',
+    baseUrl: diningBaseUrl,
+    onlyActiveTables: true,
+  });
 
   return sendSuccess(res, {
     diningBaseUrl,
@@ -613,6 +617,13 @@ export const generateCustomerQrCodeForTable = asyncHandler(async (req, res) => {
   const tableDoc = await findTableByParam(req.params.id);
   if (!tableDoc) {
     return sendError(res, 'Table not found.', 404);
+  }
+  if (tableDoc.isActive === false) {
+    return sendError(
+      res,
+      `Table 0${tableDoc.tableNumber} is inactive. Activate the table before generating a QR code.`,
+      409
+    );
   }
 
   const diningBaseUrl = await resolveCustomerDiningBaseUrl(req.body?.diningBaseUrl);

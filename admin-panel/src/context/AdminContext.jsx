@@ -25,6 +25,7 @@ import {
   normalizeCategoryName,
   upsertCategorySorted,
 } from '../utils/categoryValidation';
+import { ORDER_SOURCE, resolveOrderSource } from '../../../../shared/utils/formatters.js';
 
 const AdminContext = createContext(null);
 
@@ -48,9 +49,20 @@ function normalizeUserRole(role) {
 
 function normalizeIncomingOrder(order) {
   if (!order) return order;
+  const orderSource = resolveOrderSource(order);
+  const paymentReference = String(
+    order.paymentReference ||
+      order.transactionId ||
+      order.upiTransactionId ||
+      order.razorpayPaymentId ||
+      order.utrNumber ||
+      ''
+  ).trim();
   return {
     ...order,
     orderType: order.orderType === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINING',
+    orderSource,
+    paymentReference,
     orderStatus: normalizeOrderStatus(order.orderStatus, order.paymentStatus),
   };
 }
@@ -135,6 +147,11 @@ export function AdminProvider({ children }) {
     recentEvents: [],
     generatedAt: null,
   });
+  const [customerQrData, setCustomerQrData] = useState({
+    diningBaseUrl: '',
+    qrCodes: [],
+  });
+  const [customerQrLoading, setCustomerQrLoading] = useState(false);
   const [customers, setCustomers] = useState([]);
   const [customerSummary, setCustomerSummary] = useState({
     totalCustomers: 0,
@@ -487,6 +504,18 @@ export function AdminProvider({ children }) {
           .catch(() => {});
       }, 200);
     };
+    const reloadCustomerQrs = () => {
+      apiRequest('/api/tables/customer-qr')
+        .then((res) => {
+          if (mounted && res) {
+            setCustomerQrData({
+              diningBaseUrl: res.diningBaseUrl || '',
+              qrCodes: Array.isArray(res.qrCodes) ? res.qrCodes : [],
+            });
+          }
+        })
+        .catch(() => {});
+    };
     const runReloadOrdersAndTables = async () => {
       if (ordersPollInFlightRef.current) return;
       ordersPollInFlightRef.current = true;
@@ -557,7 +586,16 @@ export function AdminProvider({ children }) {
         const oid = String(payload.order._id || payload.order.orderCode || '');
         if (oid && !toastedOrderIds.has(oid)) {
           toastedOrderIds.add(oid);
-          showToast(`New customer order ${payload.order.orderCode || ''} received!`.trim(), 'info');
+          const srcLabel =
+            resolveOrderSource(stampedOrder) === ORDER_SOURCE.CUSTOMER_ONLINE
+              ? 'Customer Online'
+              : stampedOrder.orderType === 'TAKEAWAY'
+                ? 'Takeaway'
+                : 'Dine-In';
+          showToast(
+            `New ${srcLabel} order ${payload.order.orderCode || ''} received!`.trim(),
+            'info'
+          );
         }
       } else {
         reloadOrdersAndTables();
@@ -740,6 +778,8 @@ export function AdminProvider({ children }) {
     socket.on('notification:created', handleNotificationCreated);
     socket.on('notification:updated', handleNotificationUpdated);
     socket.on('table:updated', reloadTables);
+    socket.on('table:updated', reloadCustomerQrs);
+    socket.on('table:qr:updated', reloadCustomerQrs);
     socket.on('table:monitoring:updated', reloadTables);
     socket.on('table:session:updated', reloadTables);
     socket.on('table:billgroup:updated', reloadOrdersAndTables);
@@ -789,6 +829,8 @@ export function AdminProvider({ children }) {
       socket.off('notification:created', handleNotificationCreated);
       socket.off('notification:updated', handleNotificationUpdated);
       socket.off('table:updated', reloadTables);
+      socket.off('table:updated', reloadCustomerQrs);
+      socket.off('table:qr:updated', reloadCustomerQrs);
       socket.off('table:monitoring:updated', reloadTables);
       socket.off('table:session:updated', reloadTables);
       socket.off('table:billgroup:updated', reloadOrdersAndTables);
@@ -846,6 +888,7 @@ export function AdminProvider({ children }) {
     setCategories([]);
     setOrders([]);
     setTables([]);
+    setCustomerQrData({ diningBaseUrl: '', qrCodes: [] });
     setChefAccounts([]);
     setWaiterAccounts([]);
     setAdminStaffAccounts([]);
@@ -1939,6 +1982,78 @@ export function AdminProvider({ children }) {
     [loadTableMonitoring, showToast]
   );
 
+  const loadCustomerQrCodes = useCallback(async () => {
+    setCustomerQrLoading(true);
+    try {
+      const data = await apiRequest('/api/tables/customer-qr');
+      const next = {
+        diningBaseUrl: data?.diningBaseUrl || '',
+        qrCodes: Array.isArray(data?.qrCodes) ? data.qrCodes : [],
+      };
+      setCustomerQrData(next);
+      return next;
+    } finally {
+      setCustomerQrLoading(false);
+    }
+  }, []);
+
+  const generateTableCustomerQr = useCallback(
+    async (tableNumber) => {
+      const data = await apiRequest(
+        `/api/tables/${encodeURIComponent(tableNumber)}/customer-qr/generate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      );
+      await loadCustomerQrCodes().catch(() => {});
+      showToast(
+        `Generated Customer QR v${data?.version || 1} for Table ${String(tableNumber).padStart(2, '0')}.`,
+        'success'
+      );
+      return data;
+    },
+    [loadCustomerQrCodes, showToast]
+  );
+
+  const toggleTableCustomerQr = useCallback(
+    async (tableNumber, isActive) => {
+      const data = await apiRequest(
+        `/api/tables/${encodeURIComponent(tableNumber)}/customer-qr/status`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive: Boolean(isActive) }),
+        }
+      );
+      await loadCustomerQrCodes().catch(() => {});
+      showToast(
+        `Table ${String(tableNumber).padStart(2, '0')} Customer QR ${isActive ? 'enabled' : 'disabled'}.`,
+        'success'
+      );
+      return data;
+    },
+    [loadCustomerQrCodes, showToast]
+  );
+
+  const revokeTableCustomerQr = useCallback(
+    async (tableNumber) => {
+      const data = await apiRequest(
+        `/api/tables/${encodeURIComponent(tableNumber)}/customer-qr/revoke`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      );
+      await loadCustomerQrCodes().catch(() => {});
+      showToast(
+        `Revoked Table ${String(tableNumber).padStart(2, '0')} Customer QR.`,
+        'success'
+      );
+      return data;
+    },
+    [loadCustomerQrCodes, showToast]
+  );
+
   const runFreshBusinessReset = useCallback(
     async (confirmationText) => {
       const data = await apiRequest('/api/system/fresh-reset', {
@@ -1985,6 +2100,8 @@ export function AdminProvider({ children }) {
       printerServiceWarning,
       printerConfig,
       tableMonitoring,
+      customerQrData,
+      customerQrLoading,
       customers,
       customerSummary,
       customerPagination,
@@ -2037,6 +2154,10 @@ export function AdminProvider({ children }) {
       updateWaiterAccount,
       deleteWaiterAccount,
       loadTableMonitoring,
+      loadCustomerQrCodes,
+      generateTableCustomerQr,
+      toggleTableCustomerQr,
+      revokeTableCustomerQr,
       createTable,
       updateTable,
       deleteTable,
@@ -2081,6 +2202,8 @@ export function AdminProvider({ children }) {
       orders,
       tables,
       tableMonitoring,
+      customerQrData,
+      customerQrLoading,
       settings,
       health,
       chefAccounts,
@@ -2143,6 +2266,10 @@ export function AdminProvider({ children }) {
       updateWaiterAccount,
       deleteWaiterAccount,
       loadTableMonitoring,
+      loadCustomerQrCodes,
+      generateTableCustomerQr,
+      toggleTableCustomerQr,
+      revokeTableCustomerQr,
       createTable,
       updateTable,
       deleteTable,
