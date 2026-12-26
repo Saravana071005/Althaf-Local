@@ -177,7 +177,7 @@ export default function BillingPage() {
                           </div>
                         ) : null}
                       </td>
-                      <td>{formatTableLabel(ord.tableNumber, ord.orderType)}</td>
+                      <td>{formatTableLabel(ord.tableNumber, ord.orderType, ord.orderSource)}</td>
                       <td style={{ maxWidth: 240 }}>
                         {ord.items
                           .map((i) =>
@@ -203,7 +203,7 @@ export default function BillingPage() {
                           </div>
                         )}
                       </td>
-                      <td><span className="badge badge-silver">{ord.paymentMethod}</span></td>
+                      <td><span className="badge badge-silver">{ord.paymentMethod || 'Counter'}</span></td>
                       <td><PaymentStatusBadge status={ord.paymentStatus} /></td>
                       <td><OrderStatusBadge status={ord.orderStatus} paymentStatus={ord.paymentStatus} /></td>
                       <td style={{ textAlign: 'right' }}>

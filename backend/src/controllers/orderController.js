@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import {
   CHEF_VISIBLE_STATUSES,
@@ -9,8 +10,9 @@ import {
   ORDER_STATUS,
   ORDER_STATUS_LIST,
 } from '../constants/orderStatus.js';
-import { PAYMENT_METHODS, PAYMENT_STATUS } from '../constants/payment.js';
+import { ORDER_PAYMENT_METHOD_VALUES, PAYMENT_METHODS, PAYMENT_STATUS } from '../constants/payment.js';
 import { TABLE_COUNT, TABLE_OCCUPANCY } from '../constants/tables.js';
+import { env } from '../config/env.js';
 import { withMongoTransaction } from '../config/db.js';
 import {
   acquireIdempotencyLock,
@@ -49,7 +51,12 @@ import {
   hasConnectedRoleSockets,
   markLocalOrderEmit,
 } from '../services/socketService.js';
-import { syncTableStateDoc, validateCustomerDiningQr, getRestaurantBusinessContext } from '../services/tableQrService.js';
+import {
+  getRestaurantBusinessContext,
+  resolveCustomerDiningBaseUrl,
+  syncTableStateDoc,
+  validateCustomerDiningQr,
+} from '../services/tableQrService.js';
 import {
   getOrCreateActiveTableSession,
   recalculateTableSessionTotals,
@@ -87,6 +94,19 @@ const CHEF_UPDATABLE_STATUSES = [ORDER_STATUS.PREPARING, ORDER_STATUS.READY];
 
 export function normalizeStoredOrderType(rawType) {
   return rawType === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINING';
+}
+
+function buildOrderIdentificationQr({ orderId, orderCode, diningBaseUrl }) {
+  const ref = crypto
+    .createHmac('sha256', String(env.jwtSecret || 'altaf-order-qr-secret'))
+    .update(`${String(orderId)}:${String(orderCode)}`)
+    .digest('base64url')
+    .slice(0, 16);
+  const cleanBase = String(diningBaseUrl || 'https://altaf-food-court-ordering.vercel.app')
+    .trim()
+    .replace(/\/+$/, '');
+  const qrValue = `${cleanBase}/order-success?orderId=${encodeURIComponent(orderCode)}&ref=${encodeURIComponent(ref)}`;
+  return { orderQrRef: ref, orderQrValue: qrValue };
 }
 
 export async function findOrderDocByParam(
@@ -253,6 +273,10 @@ export function sanitizeOrderForResponse(doc) {
   }
   copy.paidByAdminId = copy.paidByAdminId || '';
   copy.paidByName = copy.paidByName || '';
+  copy.paymentMethod = copy.paymentMethod || '';
+  copy.orderQrRef = copy.orderQrRef || '';
+  copy.orderQrValue = copy.orderQrValue || '';
+  copy.orderQrGeneratedAt = copy.orderQrGeneratedAt || null;
   copy.printCount = Number(copy.printCount || 0);
   copy.lastPrintedAt = copy.lastPrintedAt || null;
   copy.lastPrinterName = copy.lastPrinterName || '';
@@ -312,7 +336,11 @@ export function sanitizeOrderForPublic(doc) {
   const base = sanitizeOrderForResponse(doc);
   if (!base) return null;
   delete base.customer;
+  delete base.cancellationTokenHash;
   base.customerMobile = maskMobileNumber(base.customerMobile);
+  base.paymentMethod = base.paymentMethod || '';
+  base.orderQrRef = base.orderQrRef || '';
+  base.orderQrValue = base.orderQrValue || '';
   return base;
 }
 
@@ -382,7 +410,7 @@ export async function executeCreateOrderCore({
     tableNumber,
     orderType = 'DINING',
     items,
-    paymentMethod = PAYMENT_METHODS.CASH,
+    paymentMethod = '',
     customerNote,
     customerName,
     customerMobile,
@@ -405,28 +433,37 @@ export async function executeCreateOrderCore({
   let parsedTable = null;
   let preloadedTableDoc = null;
 
+  const hasTableInput =
+    tableNumber !== undefined && tableNumber !== null && String(tableNumber).trim() !== '';
+
   if (normalizedType === 'DINING') {
-    parsedTable = Number(tableNumber);
-    if (!Number.isInteger(parsedTable) || parsedTable < 1 || parsedTable > 999) {
+    if (hasTableInput) {
+      parsedTable = Number(tableNumber);
+      if (!Number.isInteger(parsedTable) || parsedTable < 1 || parsedTable > 999) {
+        throw Object.assign(new Error('Valid dining tableNumber is required.'), {
+          statusCode: 400,
+        });
+      }
+      preloadedTableDoc = await measureDbCall(() =>
+        Table.findOne({ tableNumber: parsedTable })
+          .select(
+            '_id tableNumber isActive activeAssignmentId assignedWaiter assignedWaiterId assignedWaiterName customerQrStatus customerQrEnabled'
+          )
+          .lean()
+      );
+      if (!preloadedTableDoc) {
+        throw Object.assign(new Error(`Dining table ${parsedTable} does not exist.`), {
+          statusCode: 404,
+        });
+      }
+      if (preloadedTableDoc.isActive === false) {
+        throw Object.assign(new Error(`Dining table ${parsedTable} is currently inactive.`), {
+          statusCode: 409,
+        });
+      }
+    } else if (isWaiterOrder) {
       throw Object.assign(new Error('Valid dining tableNumber is required.'), {
         statusCode: 400,
-      });
-    }
-    preloadedTableDoc = await measureDbCall(() =>
-      Table.findOne({ tableNumber: parsedTable })
-        .select(
-          '_id tableNumber isActive activeAssignmentId assignedWaiter assignedWaiterId assignedWaiterName customerQrStatus customerQrEnabled'
-        )
-        .lean()
-    );
-    if (!preloadedTableDoc) {
-      throw Object.assign(new Error(`Dining table ${parsedTable} does not exist.`), {
-        statusCode: 404,
-      });
-    }
-    if (preloadedTableDoc.isActive === false) {
-      throw Object.assign(new Error(`Dining table ${parsedTable} is currently inactive.`), {
-        statusCode: 409,
       });
     }
   }
@@ -437,28 +474,14 @@ export async function executeCreateOrderCore({
   let finalCustomerName = null;
   let finalCustomerMobile = null;
 
-  if (isWaiterOrder) {
-    if (rawNameInput) {
-      const nameValidation = validateCustomerName(rawNameInput, { allowEmpty: true, minLength: 1 });
-      if (!nameValidation.valid) {
-        throw Object.assign(new Error(nameValidation.error), { statusCode: 400 });
-      }
-      finalCustomerName = nameValidation.name;
-    }
-    if (rawMobileInput) {
-      const mobileValidation = normalizeIndianMobile(rawMobileInput);
-      if (!mobileValidation.valid) {
-        throw Object.assign(new Error(mobileValidation.error), { statusCode: 400 });
-      }
-      finalCustomerMobile = mobileValidation.normalized;
-    }
-  } else {
-    const nameValidation = validateCustomerName(rawNameInput);
+  if (rawNameInput) {
+    const nameValidation = validateCustomerName(rawNameInput, { allowEmpty: true, minLength: 1 });
     if (!nameValidation.valid) {
       throw Object.assign(new Error(nameValidation.error), { statusCode: 400 });
     }
     finalCustomerName = nameValidation.name;
-
+  }
+  if (rawMobileInput) {
     const mobileValidation = normalizeIndianMobile(rawMobileInput);
     if (!mobileValidation.valid) {
       throw Object.assign(new Error(mobileValidation.error), { statusCode: 400 });
@@ -466,13 +489,18 @@ export async function executeCreateOrderCore({
     finalCustomerMobile = mobileValidation.normalized;
   }
 
-  const cleanPaymentMethod = [PAYMENT_METHODS.CASH, PAYMENT_METHODS.UPI].includes(paymentMethod)
-    ? paymentMethod
-    : isWaiterOrder
-    ? PAYMENT_METHODS.CASH
-    : '';
-  if (!cleanPaymentMethod) {
-    throw Object.assign(new Error('Only CASH or UPI payment methods are supported.'), {
+  const rawPaymentUpper = String(paymentMethod ?? '').trim().toUpperCase();
+  let cleanPaymentMethod = '';
+  if (isWaiterOrder) {
+    cleanPaymentMethod = [PAYMENT_METHODS.CASH, PAYMENT_METHODS.UPI].includes(rawPaymentUpper)
+      ? rawPaymentUpper
+      : PAYMENT_METHODS.CASH;
+  } else if ([PAYMENT_METHODS.CASH, PAYMENT_METHODS.UPI].includes(rawPaymentUpper)) {
+    cleanPaymentMethod = rawPaymentUpper;
+  } else if (rawPaymentUpper === '' || rawPaymentUpper === 'NONE') {
+    cleanPaymentMethod = '';
+  } else if (!ORDER_PAYMENT_METHOD_VALUES.includes(rawPaymentUpper)) {
+    throw Object.assign(new Error('Unsupported payment method value.'), {
       statusCode: 400,
     });
   }
@@ -534,7 +562,7 @@ export async function executeCreateOrderCore({
       let assignedWaiterNameStr = '';
       let activeTableSessionId = null;
 
-      if (normalizedType === 'DINING') {
+      if (normalizedType === 'DINING' && parsedTable) {
         if (!preloadedTableDoc) {
           throw Object.assign(new Error('Scanned dining table record was not found.'), {
             statusCode: 400,
@@ -777,14 +805,34 @@ export async function executeCreateOrderCore({
       };
     });
 
+    // Generate & persist Order Identification QR strictly AFTER order creation succeeds in MongoDB
+    if (txRes?.createdOrder?._id && txRes?.createdOrder?.orderCode && !txRes.createdOrder.orderQrValue) {
+      const diningBaseUrl = await resolveCustomerDiningBaseUrl().catch(
+        () => 'https://altaf-food-court-ordering.vercel.app'
+      );
+      const { orderQrRef, orderQrValue } = buildOrderIdentificationQr({
+        orderId: txRes.createdOrder._id,
+        orderCode: txRes.createdOrder.orderCode,
+        diningBaseUrl,
+      });
+      const qrGeneratedAt = new Date();
+      await Order.updateOne(
+        { _id: txRes.createdOrder._id },
+        { $set: { orderQrRef, orderQrValue, orderQrGeneratedAt: qrGeneratedAt } }
+      );
+      txRes.createdOrder.orderQrRef = orderQrRef;
+      txRes.createdOrder.orderQrValue = orderQrValue;
+      txRes.createdOrder.orderQrGeneratedAt = qrGeneratedAt;
+    }
+
     recordAuditLogAsync({
       actor: actorUser,
       action: 'ORDER_CREATED',
       entityType: 'ORDER',
       entityId: String(txRes.createdOrder._id),
-      summary: `New ${normalizedType} order ${txRes.createdOrder.orderCode} (₹${txRes.createdOrder.totalAmount}, ${cleanPaymentMethod})${
-        isWaiterOrder && actorUser ? ` by ${actorUser.adminId}` : ''
-      }`,
+      summary: `New ${normalizedType} order ${txRes.createdOrder.orderCode} (₹${txRes.createdOrder.totalAmount}${
+        cleanPaymentMethod ? `, ${cleanPaymentMethod}` : ', ORDER_ONLY'
+      })${isWaiterOrder && actorUser ? ` by ${actorUser.adminId}` : ''}`,
     });
 
     await invalidateOperationalCaches();
@@ -1898,4 +1946,24 @@ export const validateDiningTableQr = asyncHandler(async (req, res) => {
     recordScan: true,
   });
   return sendSuccess(res, result, `Table 0${result.tableNumber} dining QR verified.`);
+});
+
+export const listPublicActiveTables = asyncHandler(async (_req, res) => {
+  const cached = await cacheGetJson('orders:public:active-tables');
+  if (cached) {
+    return sendSuccess(res, cached);
+  }
+  const activeTables = await measureDbCall(() =>
+    Table.find({ isActive: { $ne: false } })
+      .select('tableNumber tableName capacity')
+      .sort({ tableNumber: 1 })
+      .lean()
+  );
+  const payload = activeTables.map((t) => ({
+    tableNumber: Number(t.tableNumber),
+    tableName: String(t.tableName || ''),
+    capacity: Number(t.capacity || 4),
+  }));
+  await cacheSetJson('orders:public:active-tables', payload, 30);
+  return sendSuccess(res, payload);
 });

@@ -28,6 +28,7 @@ export async function invalidateOperationalCaches({ includeWaiterAccess = false 
   const keys = [
     'orders:admin:*',
     'orders:kitchen:*',
+    'orders:public:*',
     'tables:admin:*',
     'tables:monitoring:*',
     'notifications:*',

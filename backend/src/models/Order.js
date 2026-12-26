@@ -5,7 +5,11 @@ import {
   ORDER_STATUS,
   ORDER_STATUS_LIST,
 } from '../constants/orderStatus.js';
-import { PAYMENT_METHODS, PAYMENT_STATUS } from '../constants/payment.js';
+import {
+  ORDER_PAYMENT_METHOD_VALUES,
+  PAYMENT_METHODS,
+  PAYMENT_STATUS,
+} from '../constants/payment.js';
 
 const orderItemSnapshotSchema = new mongoose.Schema(
   {
@@ -197,7 +201,7 @@ const orderSchema = new mongoose.Schema(
     tableNumber: {
       type: Number,
       required: function () {
-        return this.orderType !== 'TAKEAWAY';
+        return this.orderType !== 'TAKEAWAY' && this.submittedByRole !== 'CUSTOMER';
       },
       min: 1,
       max: 999,
@@ -414,8 +418,22 @@ const orderSchema = new mongoose.Schema(
     },
     paymentMethod: {
       type: String,
-      enum: Object.values(PAYMENT_METHODS),
-      required: true,
+      enum: ORDER_PAYMENT_METHOD_VALUES,
+      default: '',
+    },
+    orderQrRef: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    orderQrValue: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    orderQrGeneratedAt: {
+      type: Date,
+      default: null,
     },
     paymentStatus: {
       type: String,

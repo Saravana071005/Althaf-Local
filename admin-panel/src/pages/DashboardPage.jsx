@@ -355,8 +355,11 @@ function isOrderActiveWorkflow(order) {
   if (st === ORDER_STATUS.CANCELLED || st === ORDER_STATUS.REJECTED) {
     return false;
   }
-  const isPaid = order.paymentStatus === PAYMENT_STATUS.PAID;
   const isServed = st === ORDER_STATUS.SERVED || st === ORDER_STATUS.COMPLETED;
+  if (isServed && order.orderSource === ORDER_SOURCE.CUSTOMER_ONLINE) {
+    return false;
+  }
+  const isPaid = order.paymentStatus === PAYMENT_STATUS.PAID;
   if (isPaid && (isServed || Boolean(order.sessionClosedAt))) {
     return false;
   }
@@ -545,7 +548,7 @@ export default function DashboardPage() {
       }
 
       if (q) {
-        const tableStr = formatTableLabel(order.tableNumber, order.orderType).toLowerCase();
+        const tableStr = formatTableLabel(order.tableNumber, order.orderType, order.orderSource).toLowerCase();
         const sourceStr = formatOrderSourceLabel(order).toLowerCase();
         const hit =
           String(order.orderCode || '').toLowerCase().includes(q) ||
@@ -656,18 +659,24 @@ export default function DashboardPage() {
           >
             <StatusIcon size={10} /> {badgeInfo.label}
           </span>
-          {!isCancelledOrRejected ? (
+          {!isCancelledOrRejected && (order.paymentMethod || isPaid || order.orderSource !== ORDER_SOURCE.CUSTOMER_ONLINE) ? (
             <span
               className={`home-live-card__pay ${
                 isPaid ? 'home-live-card__pay--paid' : 'home-live-card__pay--unpaid'
               }`}
               title={
                 order.paymentReference
-                  ? `${isPaid ? 'Paid' : 'Pending'} (${order.paymentMethod || 'CASH'}) • Ref: ${order.paymentReference}`
+                  ? `${isPaid ? 'Paid' : 'Pending'}${order.paymentMethod ? ` (${order.paymentMethod})` : ''} • Ref: ${order.paymentReference}`
                   : undefined
               }
             >
-              {isPaid ? `Paid (${order.paymentMethod || 'CASH'})` : `Pending (${order.paymentMethod || 'CASH'})`}
+              {isPaid
+                ? order.paymentMethod
+                  ? `Paid (${order.paymentMethod})`
+                  : 'Paid'
+                : order.paymentMethod
+                  ? `Pending (${order.paymentMethod})`
+                  : 'Pending'}
             </span>
           ) : null}
           {!isCancelledOrRejected && order.paymentReference ? (
@@ -900,8 +909,8 @@ export default function DashboardPage() {
 
                     const showAcceptAction = isAwaitingAccept;
                     const showMarkServedAction = isInKitchen;
-                    const showMarkPaidAction = !isCancelledOrRejected && !isPaid;
-                    const showRejectOrCancelAction = isAwaitingAccept || isInKitchen;
+                    const showMarkPaidAction = !isOnlineSource && !isCancelledOrRejected && !isPaid;
+                    const showRejectOrCancelAction = !isOnlineSource && (isAwaitingAccept || isInKitchen);
                     const hasAnyActions =
                       showAcceptAction ||
                       showMarkServedAction ||
@@ -1017,7 +1026,7 @@ export default function DashboardPage() {
                                   onClick={() => handleMarkServed(order)}
                                 >
                                   <Utensils size={11} />
-                                  {isBusy ? 'Saving...' : 'Mark Completed'}
+                                  {isBusy ? 'Saving...' : isOnlineSource ? 'Mark as Completed' : 'Mark Completed'}
                                 </button>
                               ) : null}
 

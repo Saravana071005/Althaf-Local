@@ -267,6 +267,12 @@ export async function evaluateOrderSessionPaymentPending(
 ) {
   if (!orderDoc || orderDoc.sessionClosedAt) return null;
   if (
+    orderDoc.submittedByRole === 'CUSTOMER' &&
+    (!orderDoc.paymentMethod || orderDoc.paymentMethod === 'NONE')
+  ) {
+    return null;
+  }
+  if (
     orderDoc.orderStatus === ORDER_STATUS.CANCELLED ||
     orderDoc.orderStatus === ORDER_STATUS.REJECTED
   ) {

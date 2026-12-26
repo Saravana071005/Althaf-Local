@@ -3,6 +3,8 @@ export const PAYMENT_METHODS = {
   UPI: 'UPI',
 };
 
+export const ORDER_PAYMENT_METHOD_VALUES = ['', 'NONE', PAYMENT_METHODS.CASH, PAYMENT_METHODS.UPI];
+
 export const PAYMENT_STATUS = {
   PENDING: 'PENDING',
   PAID: 'PAID',

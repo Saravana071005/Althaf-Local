@@ -31,7 +31,8 @@ export default function OrderHistoryPage() {
         return (
           !q ||
           o.orderCode.toLowerCase().includes(q) ||
-          formatTableLabel(o.tableNumber, o.orderType).toLowerCase().includes(q) ||
+          formatOrderSourceLabel(o).toLowerCase().includes(q) ||
+          formatTableLabel(o.tableNumber, o.orderType, resolveOrderSource(o)).toLowerCase().includes(q) ||
           (o.customerName && o.customerName.toLowerCase().includes(q)) ||
           (o.customerMobile && o.customerMobile.includes(q)) ||
           o.items.some((i) => i.productName.toLowerCase().includes(q))
@@ -89,7 +90,7 @@ export default function OrderHistoryPage() {
                       )}
                     </td>
                     <td>
-                      <div>{formatTableLabel(ord.tableNumber, ord.orderType)}</div>
+                      <div>{formatTableLabel(ord.tableNumber, ord.orderType, resolveOrderSource(ord))}</div>
                       <span
                         className={`badge ${resolveOrderSource(ord) === ORDER_SOURCE.CUSTOMER_ONLINE ? 'badge-online' : 'badge-silver'}`}
                         style={{ marginTop: 2 }}
@@ -133,8 +134,14 @@ export default function OrderHistoryPage() {
                       )}
                     </td>
                     <td>
-                      <span style={{ marginRight: 6, fontSize: '0.78rem', fontWeight: 700 }}>{ord.paymentMethod}</span>
-                      <PaymentStatusBadge status={ord.paymentStatus} />
+                      {ord.paymentMethod ? (
+                        <span style={{ marginRight: 6, fontSize: '0.78rem', fontWeight: 700 }}>{ord.paymentMethod}</span>
+                      ) : null}
+                      {resolveOrderSource(ord) === ORDER_SOURCE.CUSTOMER_ONLINE && !ord.paymentMethod && ord.paymentStatus !== 'PAID' ? (
+                        <span className="badge badge-silver">ORDER ONLY</span>
+                      ) : (
+                        <PaymentStatusBadge status={ord.paymentStatus} />
+                      )}
                     </td>
                     <td><OrderStatusBadge status={ord.orderStatus} /></td>
                     <td style={{ fontSize: '0.8rem', color: 'var(--color-muted)' }}>{formatOrderDateTime(ord.createdAt)}</td>

@@ -5,6 +5,7 @@ import {
   getOrderById,
   listKitchenOrders,
   listOrders,
+  listPublicActiveTables,
   markKitchenOrdersReceived,
   markOrderAdminReceived,
   markOrderItemServedByAdmin,
@@ -24,6 +25,7 @@ const router = Router();
 
 router.use(requireDatabase);
 router.get('/dining-qr/validate', validateDiningTableQr);
+router.get('/public-tables', listPublicActiveTables);
 router.post('/', createOrder);
 router.post('/:id/cancel', cancelOrderByCustomer);
 

@@ -34,6 +34,7 @@ import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadges
 import { useAdmin } from '../context/AdminContext';
 
 const STATUS_FILTERS = [
+  { key: 'ACTIVE', label: 'Active Orders' },
   { key: 'ALL', label: 'All Orders' },
   { key: ORDER_STATUS.NEW, label: 'New' },
   { key: ORDER_STATUS.PENDING, label: 'Pending' },
@@ -44,9 +45,20 @@ const STATUS_FILTERS = [
   { key: ORDER_STATUS.REJECTED, label: 'Rejected / Cancelled' },
 ];
 
+function isLiveActiveOrder(order) {
+  const st = order.orderStatus;
+  if (st === ORDER_STATUS.CANCELLED || st === ORDER_STATUS.REJECTED) return false;
+  const isServed = st === ORDER_STATUS.SERVED || st === ORDER_STATUS.COMPLETED;
+  if (isServed && order.orderSource === ORDER_SOURCE.CUSTOMER_ONLINE) return false;
+  if (order.paymentStatus === PAYMENT_STATUS.PAID && (isServed || Boolean(order.sessionClosedAt))) {
+    return false;
+  }
+  return true;
+}
+
 export default function LiveOrdersPage() {
   const { orders, updateOrderStatus, markOrderPaid, showToast } = useAdmin();
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ACTIVE');
   const [tableFilter, setTableFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [actionOrder, setActionOrder] = useState(null); // { order, actionStatus: 'REJECTED' | 'CANCELLED' }
@@ -65,6 +77,7 @@ export default function LiveOrdersPage() {
 
   const countForFilter = (key) => {
     if (key === 'ALL') return normalizedOrders.length;
+    if (key === 'ACTIVE') return normalizedOrders.filter(isLiveActiveOrder).length;
     if (key === ORDER_STATUS.REJECTED) {
       return normalizedOrders.filter(
         (o) => o.orderStatus === ORDER_STATUS.REJECTED || o.orderStatus === ORDER_STATUS.CANCELLED
@@ -79,24 +92,26 @@ export default function LiveOrdersPage() {
       const matchStatus =
         statusFilter === 'ALL'
           ? true
-          : statusFilter === ORDER_STATUS.REJECTED
-            ? order.orderStatus === ORDER_STATUS.REJECTED ||
-              order.orderStatus === ORDER_STATUS.CANCELLED
-            : order.orderStatus === statusFilter;
+          : statusFilter === 'ACTIVE'
+            ? isLiveActiveOrder(order)
+            : statusFilter === ORDER_STATUS.REJECTED
+              ? order.orderStatus === ORDER_STATUS.REJECTED ||
+                order.orderStatus === ORDER_STATUS.CANCELLED
+              : order.orderStatus === statusFilter;
 
       const matchTable =
         tableFilter === 'ALL' ||
         (tableFilter === 'CUSTOMER_ONLINE'
           ? order.orderSource === ORDER_SOURCE.CUSTOMER_ONLINE
           : tableFilter === 'TAKEAWAY'
-            ? order.orderType === 'TAKEAWAY' || !order.tableNumber
+            ? order.orderType === 'TAKEAWAY'
             : order.tableNumber === Number(tableFilter));
 
       const matchQ =
         !q ||
         order.orderCode.toLowerCase().includes(q) ||
         formatOrderSourceLabel(order).toLowerCase().includes(q) ||
-        formatTableNoBadge(order.tableNumber, order.orderType).toLowerCase().includes(q) ||
+        formatTableNoBadge(order.tableNumber, order.orderType, order.orderSource).toLowerCase().includes(q) ||
         String(order.paymentReference || '').toLowerCase().includes(q) ||
         (q &&
           (order.customerName?.toLowerCase().includes(q) ||
@@ -212,6 +227,7 @@ export default function LiveOrdersPage() {
               order.orderStatus === ORDER_STATUS.REJECTED ||
               order.orderStatus === ORDER_STATUS.CANCELLED;
             const isPaid = order.paymentStatus === PAYMENT_STATUS.PAID;
+            const isOnlineOrder = order.orderSource === ORDER_SOURCE.CUSTOMER_ONLINE;
 
             return (
               <article key={order._id} className="card" style={{ padding: '1.1rem', display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
@@ -222,7 +238,7 @@ export default function LiveOrdersPage() {
                         ORDER {order.orderCode}
                       </strong>
                       <span className="badge badge-navy" style={{ fontWeight: 800 }}>
-                        {formatTableNoBadge(order.tableNumber, order.orderType)}
+                        {formatTableNoBadge(order.tableNumber, order.orderType, order.orderSource)}
                       </span>
                       <span
                         className={`badge ${
@@ -292,8 +308,14 @@ export default function LiveOrdersPage() {
                     )}
                   </div>
                   <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span className="badge badge-silver">{order.paymentMethod}</span>
-                    <PaymentStatusBadge status={order.paymentStatus} />
+                    {order.paymentMethod ? (
+                      <span className="badge badge-silver">{order.paymentMethod}</span>
+                    ) : null}
+                    {(!isOnlineOrder || order.paymentMethod || isPaid) ? (
+                      <PaymentStatusBadge status={order.paymentStatus} />
+                    ) : (
+                      <span className="badge badge-silver">ORDER ONLY</span>
+                    )}
                     {order.paymentReference ? (
                       <span className="badge badge-silver" title="Transaction Reference">
                         Ref: {order.paymentReference}
@@ -342,7 +364,7 @@ export default function LiveOrdersPage() {
                         >
                           <ThumbsUp size={14} /> {isBusy ? 'Saving...' : 'Accept Order'}
                         </button>
-                        {!isPaid ? (
+                        {!isOnlineOrder && !isPaid ? (
                           <button
                             type="button"
                             className="btn btn-success btn-sm"
@@ -352,14 +374,16 @@ export default function LiveOrdersPage() {
                             <CheckCircle2 size={14} /> Mark Paid
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          disabled={isBusy}
-                          onClick={() => setActionOrder({ order, actionStatus: ORDER_STATUS.REJECTED })}
-                        >
-                          <Ban size={14} /> Reject
-                        </button>
+                        {!isOnlineOrder ? (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            disabled={isBusy}
+                            onClick={() => setActionOrder({ order, actionStatus: ORDER_STATUS.REJECTED })}
+                          >
+                            <Ban size={14} /> Reject
+                          </button>
+                        ) : null}
                       </div>
                     </>
                   ) : isInKitchen ? (
@@ -368,7 +392,7 @@ export default function LiveOrdersPage() {
                         <ChefHat size={14} /> Live on Chef Dashboard ({order.orderStatus})
                       </div>
                       <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                        {!isPaid ? (
+                        {!isOnlineOrder && !isPaid ? (
                           <button
                             type="button"
                             className="btn btn-success btn-sm"
@@ -384,17 +408,19 @@ export default function LiveOrdersPage() {
                           disabled={isBusy}
                           onClick={() => handleStatusAction(order._id, ORDER_STATUS.SERVED)}
                         >
-                          <Utensils size={14} /> {isBusy ? 'Saving...' : 'Mark Completed'}
+                          <Utensils size={14} /> {isBusy ? 'Saving...' : isOnlineOrder ? 'Mark as Completed' : 'Mark Completed'}
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          disabled={isBusy}
-                          title="Cancel accepted order"
-                          onClick={() => setActionOrder({ order, actionStatus: ORDER_STATUS.CANCELLED })}
-                        >
-                          <XCircle size={14} />
-                        </button>
+                        {!isOnlineOrder ? (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            disabled={isBusy}
+                            title="Cancel accepted order"
+                            onClick={() => setActionOrder({ order, actionStatus: ORDER_STATUS.CANCELLED })}
+                          >
+                            <XCircle size={14} />
+                          </button>
+                        ) : null}
                       </div>
                     </>
                   ) : isServed ? (
